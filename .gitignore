@@ -1,0 +1,71 @@
+# Unreal Engine
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+**/Build/Receipts/
+
+# Visual Studio / Rider
+.vs/
+.idea/
+.vscode/
+*.sln
+*.slnx
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+*.code-workspace
+
+# Build artifacts
+Presentation/
+*.target
+*.modules
+*.dll
+*.exe
+*.pdb
+*.obj
+*.lib
+*.exp
+*.ilk
+*.iobj
+*.ipdb
+
+# User-specific files
+*.user
+*.userprefs
+*.sln.docstates
+
+# Unreal autosaves and backups
+Autosaves/
+Backup/
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+
+# RiderLink
+**/Plugins/Developer/RiderLink/
+
+# Blender backup
+*.blend[0-9]*
+
+# Unity Version Control
+/Content/
+/.plastic/
+/ignore.conf
+
+# Local AI configuration
+/.codex/config.toml
+
+# Environment variables
+.env
+.env.*
+!.env.example

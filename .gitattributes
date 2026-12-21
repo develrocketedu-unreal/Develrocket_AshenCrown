@@ -1,0 +1,25 @@
+# Default
+* text=auto
+
+# C++ / Unreal Engine
+*.h text eol=lf
+*.cpp text eol=lf
+*.cs text eol=lf
+*.ini text eol=lf
+*.uproject text eol=lf
+*.uplugin text eol=lf
+
+# Documentation
+*.md text eol=lf
+
+# AI configuration
+*.toml text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+
+# Binary files
+*.uasset binary
+*.umap binary
+*.fbx binary
+*.blend binary
