@@ -1,0 +1,4 @@
+interface:
+  display_name: "개발 노트 작성"
+  short_description: "포트폴리오 독자를 위해 그날의 고민과 해결 과정, 주요 코드와 추천 사진을 기록합니다"
+  default_prompt: "$write-development-note 오늘 작업을 처음 보는 사람도 이해하도록 문제를 발견한 과정과 선택 이유, 주요 코드와 실제 결과를 개발 일기로 기록하고 중요한 장면만 사진과 캡션으로 추천해 줘."
