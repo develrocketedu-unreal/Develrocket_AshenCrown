@@ -3,6 +3,15 @@
 #include "Abilities/GameplayAbility.h"
 #include "GameplayAbilitySpec.h"
 #include "GameplayPrediction.h"
+#include "ProfilingDebugging/CountersTrace.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+
+
+namespace
+{
+    TRACE_DECLARE_INT_COUNTER(ACGasUnmatchedPresses, TEXT("AC.GAS.Input.UnmatchedPresses"));
+    TRACE_DECLARE_INT_COUNTER(ACGasActivationFailures, TEXT("AC.GAS.Input.ActivationFailures"));
+}
 
 
 // =========================================================
@@ -13,6 +22,7 @@ void UACAbilitySystemComponent::AbilityInputTagPressed(
     FGameplayTag InputTag
 )
 {
+    TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.GAS.Input.Pressed");
     HandleAbilityInputTag(InputTag, true);
 }
 
@@ -21,6 +31,7 @@ void UACAbilitySystemComponent::AbilityInputTagReleased(
     FGameplayTag InputTag
 )
 {
+    TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.GAS.Input.Released");
     HandleAbilityInputTag(InputTag, false);
 }
 
@@ -82,11 +93,21 @@ void UACAbilitySystemComponent::HandleAbilityInputTag(
         // 실행 중이지 않은 어빌리티
         else if (bPressed)
         {
-            TryActivateAbility(AbilitySpec.Handle);
+            TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.GAS.Input.TryActivateAbility");
+            if (!TryActivateAbility(AbilitySpec.Handle))
+            {
+                TRACE_COUNTER_INCREMENT(ACGasActivationFailures);
+            }
         }
 
         // 하나의 입력 태그에는 하나의 어빌리티만 연결
         return;
+    }
+
+    // 매칭되지 않은 입력은 누른 시점에만 집계
+    if (bPressed)
+    {
+        TRACE_COUNTER_INCREMENT(ACGasUnmatchedPresses);
     }
 }
 
@@ -100,6 +121,8 @@ void UACAbilitySystemComponent::NotifyActiveAbilityInput(
     bool bPressed
 )
 {
+    TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.GAS.Input.NotifyActiveAbility");
+
     // InstancedPerActor 방식의 어빌리티 인스턴스 가져오기
     const UGameplayAbility* AbilityInstance =
         AbilitySpec.GetPrimaryInstance();
