@@ -1,0 +1,107 @@
+﻿#include "ACUnitPawn.h"
+
+#include "ACUnitController.h"
+#include "Components/CapsuleComponent.h"
+#include "DrawDebugHelpers.h"
+#include "GameFramework/FloatingPawnMovement.h"
+#include "Kismet/GameplayStatics.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+
+AACUnitPawn::AACUnitPawn()
+{
+    // 벽 충돌 판정을 위한 루트 캡슐 설정
+    Capsule = CreateDefaultSubobject<UCapsuleComponent>(TEXT("Capsule"));
+    SetRootComponent(Capsule);
+    Capsule->InitCapsuleSize(42.0f, 96.0f);
+    Capsule->SetCollisionProfileName(TEXT("Pawn"));
+    Capsule->SetCanEverAffectNavigation(false);
+
+    // 이동 범위를 수평면으로 제한
+    PawnMovement = CreateDefaultSubobject<UFloatingPawnMovement>(TEXT("PawnMovement"));
+    PawnMovement->SetUpdatedComponent(Capsule.Get());
+    PawnMovement->SetPlaneConstraintNormal(FVector::UpVector);
+    PawnMovement->SetPlaneConstraintEnabled(true);
+
+    // 배치·스폰 시 AI 자동 제어 및 컨트롤러의 Yaw 회전 적용
+    AIControllerClass = AACUnitController::StaticClass();
+    AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
+    bUseControllerRotationYaw = true;
+    bReplicates = true;
+    SetReplicateMovement(true);
+    PrimaryActorTick.bCanEverTick = true;
+}
+
+UPawnMovementComponent* AACUnitPawn::GetMovementComponent() const
+{
+    return PawnMovement.Get();
+}
+
+FVector AACUnitPawn::GetNavAgentLocation() const
+{
+    // 캡슐 하단을 NavMesh 경로 탐색의 기준점으로 사용
+    return Capsule ? GetActorLocation() - FVector::UpVector * Capsule->GetScaledCapsuleHalfHeight()
+                   : GetActorLocation();
+}
+
+void AACUnitPawn::BeginPlay()
+{
+    Super::BeginPlay();
+
+    // 자식 BP의 최대 속도 적용 및 배치 높이에 이동 평면 고정
+    PawnMovement->MaxSpeed = MoveSpeed;
+    PawnMovement->SetPlaneConstraintOrigin(GetActorLocation());
+#if ENABLE_DRAW_DEBUG
+    SetActorTickEnabled(bShowDebugShape && GetNetMode() != NM_DedicatedServer);
+#else
+    SetActorTickEnabled(false);
+#endif
+}
+
+bool AACUnitPawn::IsHostileTo(const APawn* Target) const
+{
+    // 유효하지 않은 대상과 자기 자신 제외
+    if (!IsValid(Target) || Target == this)
+    {
+        return false;
+    }
+
+    // 플레이어가 조종하는 Pawn은 아군으로 취급
+    if (Target->IsPlayerControlled())
+    {
+        return Faction == EACUnitFaction::Enemy;
+    }
+
+    const AACUnitPawn* Other = Cast<AACUnitPawn>(Target);
+    return Other && Other->IsAlive() && Other->Faction != Faction;
+}
+
+void AACUnitPawn::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+
+#if ENABLE_DRAW_DEBUG
+    // 캡슐과 전방 화살표의 디버그 드로잉 요청 비용 측정
+    TRACE_CPUPROFILER_EVENT_SCOPE(AC_AI_DebugDraw);
+
+    const auto DrawMarker = [](const APawn& Unit, const UCapsuleComponent& Shape, const FColor& Color)
+    {
+        const FVector Center = Shape.GetComponentLocation();
+        DrawDebugCapsule(Unit.GetWorld(), Center, Shape.GetScaledCapsuleHalfHeight(),
+            Shape.GetScaledCapsuleRadius(), Shape.GetComponentQuat(), Color, false, -1.0f, 0, 2.0f);
+        DrawDebugDirectionalArrow(Unit.GetWorld(), Center, Center + Unit.GetActorForwardVector() * 120.0f,
+            30.0f, FColor::Yellow, false, -1.0f, 0, 3.0f);
+    };
+
+    DrawMarker(*this, *Capsule.Get(), Faction == EACUnitFaction::Enemy ? FColor::Red : FColor::Blue);
+    if (bMarkPlayer)
+    {
+        if (APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0))
+        {
+            if (UCapsuleComponent* Shape = Player->FindComponentByClass<UCapsuleComponent>())
+            {
+                DrawMarker(*Player, *Shape, FColor::Green);
+            }
+        }
+    }
+#endif
+}
