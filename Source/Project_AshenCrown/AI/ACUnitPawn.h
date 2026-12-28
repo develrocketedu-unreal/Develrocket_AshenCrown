@@ -1,0 +1,80 @@
+﻿#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Pawn.h"
+#include "ACUnitPawn.generated.h"
+
+class UBehaviorTree;
+class UCapsuleComponent;
+class UFloatingPawnMovement;
+class UPawnMovementComponent;
+
+// 유닛 소속 진영 (플레이어는 아군으로 취급)
+UENUM(BlueprintType)
+enum class EACUnitFaction : uint8
+{
+    Ally,
+    Enemy
+};
+
+UCLASS()
+class PROJECT_ASHENCROWN_API AACUnitPawn : public APawn
+{
+    GENERATED_BODY()
+
+public:
+    AACUnitPawn();
+
+    // AI 경로 추적에 사용할 이동 컴포넌트 반환
+    virtual UPawnMovementComponent* GetMovementComponent() const override;
+    // 캡슐 하단을 NavMesh 경로 탐색의 기준점으로 사용
+    virtual FVector GetNavAgentLocation() const override;
+
+    // 대상 Pawn과의 적대 관계 판정
+    bool IsHostileTo(const APawn* Target) const;
+    bool IsAlive() const { return bIsAlive; }
+    float GetAttackRange() const { return AttackRange; }
+    UBehaviorTree* GetBehaviorTree() const { return BehaviorTree.Get(); }
+
+    // 디버그용 충돌 캡슐 및 전방 화살표 표시
+    virtual void Tick(float DeltaSeconds) override;
+
+protected:
+    virtual void BeginPlay() override;
+
+    // 유닛의 충돌 범위를 결정하는 루트 캡슐
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AC|Components")
+    TObjectPtr<UCapsuleComponent> Capsule;
+
+    // 루트 캡슐을 수평면에서 이동시키는 컴포넌트
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "AC|Components")
+    TObjectPtr<UFloatingPawnMovement> PawnMovement;
+
+    // 자식 BP별로 지정하는 소속 진영
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AC|Unit")
+    EACUnitFaction Faction = EACUnitFaction::Enemy;
+
+    // 사망한 유닛을 타겟 후보에서 제외하기 위한 생존 상태
+    UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "AC|Unit")
+    bool bIsAlive = true;
+
+    // 이동 컴포넌트에 적용할 최대 속도(cm/s)
+    UPROPERTY(EditDefaultsOnly, Category = "AC|Unit", meta = (ClampMin = "0.0"))
+    float MoveSpeed = 350.0f;
+
+    // 타겟 추적을 멈추는 거리(cm)
+    UPROPERTY(EditDefaultsOnly, Category = "AC|Unit", meta = (ClampMin = "0.0"))
+    float AttackRange = 150.0f;
+
+    // AIController가 이 Pawn을 제어할 때 실행할 행동 트리
+    UPROPERTY(EditDefaultsOnly, Category = "AC|AI")
+    TObjectPtr<UBehaviorTree> BehaviorTree;
+
+    // 디버그 도형 표시 및 Pawn Tick 활성화 여부
+    UPROPERTY(EditAnywhere, Category = "AC|Debug")
+    bool bShowDebugShape = true;
+
+    // 플레이어 디버그 도형 표시 여부 (적군 한 개체에만 활성화)
+    UPROPERTY(EditInstanceOnly, Category = "AC|Debug")
+    bool bMarkPlayer = false;
+};

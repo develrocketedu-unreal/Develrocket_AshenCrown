@@ -22,7 +22,10 @@ public class Project_AshenCrown : ModuleRules
 			// Gameplay Ability System
 			"GameplayAbilities",
 			"GameplayTags",
-			"GameplayTasks"
+			"GameplayTasks",
+			
+			"AIModule",         // AIController, Blackboard, Behavior Tree
+			"NavigationSystem", // NavMesh 경로 탐색
 		});
 
 		// Module-relative include paths
