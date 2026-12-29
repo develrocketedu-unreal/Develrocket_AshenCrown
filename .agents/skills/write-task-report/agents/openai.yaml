@@ -1,4 +1,4 @@
 interface:
   display_name: "팀 세부 업무 보고서 작성·갱신"
-  short_description: "관련 업무를 찾아 노션 보고서와 체크리스트, 상태, 완료일을 함께 갱신합니다"
-  default_prompt: "$write-task-report 오늘 작업과 이전 미반영분을 확인해 관련 팀 노션 세부 업무 보고서를 작성·갱신해 줘."
+  short_description: "기능별로 기존 보고서에 구현 결과를 모으고 체크리스트와 상태·완료일을 갱신합니다"
+  default_prompt: "$write-task-report 오늘 작업과 이전 미반영분을 기능별로 나눠 해당 팀 노션 세부 업무의 보고서와 체크리스트, 상태, 완료일을 갱신해 줘."

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
+#include "ACFlowField.h"
 #include "ACUnitPawn.generated.h"
 
 class UBehaviorTree;
@@ -35,6 +36,11 @@ public:
     bool IsAlive() const { return bIsAlive; }
     float GetAttackRange() const { return AttackRange; }
     UBehaviorTree* GetBehaviorTree() const { return BehaviorTree.Get(); }
+    
+    // 빙의 시 선택할 이동 방식과 레벨의 필드 참조
+    bool UsesFlowField() const { return bUseFlowField; }
+    // 이 유닛이 참조하는 방향장
+    AACFlowField* GetFlowField() const { return FlowField.Get(); }
 
     // 디버그용 충돌 캡슐 및 전방 화살표 표시
     virtual void Tick(float DeltaSeconds) override;
@@ -77,4 +83,12 @@ protected:
     // 플레이어 디버그 도형 표시 여부 (적군 한 개체에만 활성화)
     UPROPERTY(EditInstanceOnly, Category = "AC|Debug")
     bool bMarkPlayer = false;
+    
+    // 개별 유닛의 방향장 이동 사용 여부
+    UPROPERTY(EditInstanceOnly, Category = "AC|Flow")
+    bool bUseFlowField = false;
+
+    // 레벨에 배치한 공유 방향장
+    UPROPERTY(EditInstanceOnly, Category = "AC|Flow")
+    TObjectPtr<AACFlowField> FlowField;
 };

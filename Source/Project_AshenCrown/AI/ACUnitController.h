@@ -12,6 +12,10 @@ UCLASS()
 class PROJECT_ASHENCROWN_API AACUnitController : public AAIController
 {
 	GENERATED_BODY()
+	
+public:
+	// 서버에서 필드 이동 유닛의 다음 경유점 추적
+	virtual void Tick(float DeltaSeconds) override;
 
 protected:
 	// 유닛 제어 시작 시 행동 트리 실행 및 타겟 탐색 타이머 등록
@@ -31,4 +35,8 @@ private:
 	// 타겟 유효성 검사 주기(초)
 	UPROPERTY(EditDefaultsOnly, Category = "AC|AI", meta = (ClampMin = "0.05"))
 	float TargetSearchInterval = 0.5f;
+	
+	// 이 컨트롤러가 도달해야 할 칸 중심과 유효 여부
+	FVector FlowPoint = FVector::ZeroVector;
+	bool bHasFlowPoint = false;
 };
