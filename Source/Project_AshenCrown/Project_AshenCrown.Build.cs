@@ -11,6 +11,9 @@ public class Project_AshenCrown : ModuleRules
 		// 엔티티 쿼리와 접속자별 Fast Array 복제에 필요한 구현 의존성
 		PrivateDependencyModuleNames.AddRange(new string[] { "MassCore", "MassEntity", "MassCommon", "MassNetwork", "MassReplication", "NetCore" });
 
+		// 패키징 빌드의 애니메이션 프로세서에서 ISM 제출 데이터와 LOD 정보에 접근하기 위한 모듈
+		PrivateDependencyModuleNames.AddRange(new string[] { "MassRepresentation", "MassLOD" });
+
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			// Core

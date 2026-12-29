@@ -1,8 +1,47 @@
 #include "ACMassClientBubble.h"
 
 #include "Net/UnrealNetwork.h"
+#include "Project_AshenCrown/Mass/Animation/ACMassAnimationTrait.h"
+#include "Engine/World.h"
+#include "Hash/CityHash.h"
+#include "UObject/CoreNet.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Project_AshenCrown/Mass/Debug/ACMassDebug.h"
+
+uint32 FACMassClientBubbleSerializer::MembershipSignature() const
+{
+	// 서버와 클라이언트 간 배열 순서 차이를 무시하고 원소 수와 개체 ID로 목록 대조
+	uint32 Signature = static_cast<uint32>(Agents.Num());
+	for (const FACMassAgentItem& Item : Agents)
+	{
+		const uint32 ID = Item.Agent.GetNetID().GetValue();
+		Signature += CityHash32(&ID, sizeof(ID));
+	}
+	return Signature;
+}
+
+bool FACMassClientBubbleSerializer::NetDeltaSerialize(FNetDeltaSerializeInfo& Params)
+{
+#if !UE_BUILD_SHIPPING
+	const int64 StartBits = Params.Writer ? Params.Writer->GetNumBits() : 0;
+#endif
+	const bool bWroteDelta = FFastArraySerializer::FastArrayDeltaSerialize<FACMassAgentItem, FACMassClientBubbleSerializer>(
+		Agents, Params, *this);
+	// 쓰기 성공 시에만 다음 갱신을 위한 전송 한도 복구
+	if (bWroteDelta && Params.Writer && !Params.Writer->IsError())
+	{
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+		Handler.Budget.OnDeltaWritten();
+#endif
+#if !UE_BUILD_SHIPPING
+		const int64 DeltaBits = Params.Writer->GetNumBits() - StartBits;
+		WrittenBits += DeltaBits;
+		PeakDeltaBits = FMath::Max(PeakDeltaBits, DeltaBits);
+		++WrittenDeltas;
+#endif
+	}
+	return bWroteDelta;
+}
 
 #if UE_REPLICATION_COMPILE_CLIENT_CODE
 #if !UE_BUILD_SHIPPING
@@ -14,7 +53,7 @@ void FACMassClientBubbleHandler::TraceReceived(const TCHAR* Event, TConstArrayVi
 		return;
 	}
 
-	// 전체 배열 대신 이번에 수신한 항목만 확인한다. 수신 이벤트와 실제 엔티티 상태는 Dump로 대조한다.
+	// 전체 목록 순회 비용을 줄이기 위해 이번에 수신한 항목에서만 추적 대상 검색
 	for (const int32 Index : Indices)
 	{
 		const FACMassReplicatedAgent& Agent = (*Agents)[Index].Agent;
@@ -27,11 +66,22 @@ void FACMassClientBubbleHandler::TraceReceived(const TCHAR* Event, TConstArrayVi
 
 void FACMassClientBubbleHandler::PreReplicatedRemove(TArrayView<int32> RemovedIndices, int32 FinalSize)
 {
-	// 엔진이 배열을 재배치하기 전에 ID를 읽고 제거 처리는 기본 구현에 맡긴다.
+	// 엔진의 배열 재배치 전에 삭제 대상 ID 기록
 	TraceReceived(TEXT("ClientRemove"), RemovedIndices);
 	TClientBubbleHandlerBase<FACMassAgentItem>::PreReplicatedRemove(RemovedIndices, FinalSize);
 }
 #endif
+
+static void ApplyAnimationRequest(const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent)
+{
+	// 같은 연결에 정적 메시도 포함되므로 애니메이션 요청이 있는 개체만 갱신
+	if (auto* Request = Entity.GetFragmentDataPtr<FACMassAnimationRequestFragment>())
+	{
+		Request->Locomotion = Agent.Locomotion <= uint8(EACMassMotion::Jog)
+			? static_cast<EACMassMotion>(Agent.Locomotion) : EACMassMotion::Idle;
+		Request->AttackStartSeconds = Agent.AttackStartSeconds;
+	}
+}
 
 void FACMassClientBubbleHandler::PostReplicatedAdd(TArrayView<int32> AddedIndices, int32 FinalSize)
 {
@@ -39,16 +89,21 @@ void FACMassClientBubbleHandler::PostReplicatedAdd(TArrayView<int32> AddedIndice
 #if !UE_BUILD_SHIPPING
 	TraceReceived(TEXT("ClientAdd"), AddedIndices);
 #endif
-	// 엔진이 ID를 확인하고 템플릿별로 생성한다. 재진입 시 이미 유효한 엔티티라면 ApplyChange로 이어진다.
+	// 템플릿별 신규 생성과 재진입한 기존 개체의 상태 갱신을 엔진 헬퍼에 위임
 	PostReplicatedAddHelper(AddedIndices,
-		[](FMassEntityQuery& Query) { FTransformHandler::AddRequirementsForSpawnQuery(Query); },
+		[](FMassEntityQuery& Query)
+		{
+			FTransformHandler::AddRequirementsForSpawnQuery(Query);
+			Query.AddRequirement<FACMassAnimationRequestFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+		},
 		[this](FMassExecutionContext& Context) { Transforms.CacheFragmentViewsForSpawnQuery(Context); },
-		[this](const FMassEntityView&, const FACMassReplicatedAgent& Agent, int32 Index)
+		[this](const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent, int32 Index)
 		{
 			Transforms.SetSpawnedEntityData(Index, Agent.GetPositionYaw());
+			ApplyAnimationRequest(Entity, Agent);
 		},
 		&ApplyChange);
-	// 생성 쿼리에서 빌린 뷰는 다음 청크나 프레임까지 유지할 수 없다.
+	// 생성 쿼리 종료 직후 청크에서 빌린 Fragment 뷰 해제
 	Transforms.ClearFragmentViewsForSpawnQuery();
 }
 
@@ -63,21 +118,83 @@ void FACMassClientBubbleHandler::PostReplicatedChange(TArrayView<int32> ChangedI
 
 void FACMassClientBubbleHandler::ApplyChange(const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent)
 {
-	// 현재는 수신한 위치와 Yaw를 즉시 반영한다. 보간을 도입할 때는 최종 좌표를 쓰는 경로를 하나로 유지한다.
+	// 수신한 위치와 Yaw를 즉시 적용하는 단일 갱신 지점
 	FTransformHandler::SetModifiedEntityData(Entity, Agent.GetPositionYaw());
+	ApplyAnimationRequest(Entity, Agent);
 }
 #endif
 
 AACMassClientBubbleInfo::AACMassClientBubbleInfo(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	// 근거리 LOD의 0.05초 검사 주기에 맞춘다. 실제 수신 간격은 부하와 연결 상태에 따라 달라진다.
+	// 근거리 LOD 검사 주기에 맞춘 네트워크 갱신 빈도 설정
 	SetNetUpdateFrequency(20.f);
 	Serializers.Add(&State);
+}
+
+void AACMassClientBubbleInfo::PostInitProperties()
+{
+	Super::PostInitProperties();
+
+	// 설정 파일의 값이 단일 연결의 검증 범위를 벗어나지 않도록 제한
+	Limits.Capacity = FMath::Clamp(MaxAgentsPerConnection, 1, FACMassReplicationLimits::MaxTestedAgents);
+	Limits.AddsPerUpdate = FMath::Clamp(MaxAddsPerUpdate, 1, Limits.Capacity);
+	Limits.PoseChecksPerUpdate = FMath::Clamp(MaxPoseChecksPerUpdate, 1, Limits.Capacity);
+	Limits.CombatRadiusCm = FMath::Max(0.f, CombatRadiusCm);
+	Limits.RetentionCm = FMath::Max(0.f, RetentionDistanceCm);
+	Limits.CombatLeadCm = FMath::Max(0.f, CombatLeadCm);
+}
+
+void AACMassClientBubbleInfo::PreReplication(IRepChangedPropertyTracker& ChangedPropertyTracker)
+{
+	Super::PreReplication(ChangedPropertyTracker);
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+	// 같은 연결의 청크를 모아 복제 갱신마다 한 번씩 다음 전송 대상 선정
+#if !UE_BUILD_SHIPPING
+	const int32 PreviousOverflow = State.Handler.Budget.GetStats().PeakOverflow;
+#endif
+	State.Handler.PlanReplication(Limits);
+	if (State.Handler.Budget.HeldSlots() > 0)
+	{
+		// 삭제가 확인되지 않은 동안에만 누적 삭제 수와 최신 목록 대조 값 전송
+		RemovalCheckpoint = (uint64(State.Handler.Budget.GetRetired()) << 32) | State.MembershipSignature();
+	}
+#if !UE_BUILD_SHIPPING
+	const auto& Stats = State.Handler.Budget.GetStats();
+	if (PreviousOverflow == 0 && Stats.PeakOverflow > 0)
+	{
+		UE_LOG(LogACMass, Warning, TEXT("%s Event=CombatOverflow Client=%d Combat=%d Cap=%d 근접 개체가 연결 한도를 초과했습니다."),
+			*AC::Mass::Debug::WorldLabel(GetWorld()), State.Handler.GetDebugClientIndex(), Stats.Combat, Limits.Capacity);
+	}
+#endif
+#endif
+}
+
+void AACMassClientBubbleInfo::PostNetReceive()
+{
+	Super::PostNetReceive();
+#if UE_REPLICATION_COMPILE_CLIENT_CODE
+	// 배열과 삭제 정보의 수신 순서가 달라도 목록이 일치한 뒤에만 서버에 확인 응답
+	const uint32 Through = static_cast<uint32>(RemovalCheckpoint >> 32);
+	if (Through != LastConfirmed && GetNetMode() == NM_Client && HasLocalNetOwner()
+		&& !GetWorld()->IsPlayingReplay() && State.MembershipSignature() == static_cast<uint32>(RemovalCheckpoint))
+	{
+		ServerConfirmRemovals(Through);
+		LastConfirmed = Through;
+	}
+#endif
+}
+
+void AACMassClientBubbleInfo::ServerConfirmRemovals_Implementation(const uint32 Through)
+{
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+	State.Handler.Budget.ConfirmRemovals(Through);
+#endif
 }
 
 void AACMassClientBubbleInfo::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AACMassClientBubbleInfo, State);
+	DOREPLIFETIME(AACMassClientBubbleInfo, RemovalCheckpoint);
 }

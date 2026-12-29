@@ -18,12 +18,12 @@ void UACMassGridSpawnGenerator::Generate(UObject& QueryOwner,
 		UE_LOG(LogACMass, Verbose, TEXT("Event=GridSkipped Owner=%s Actor=%d Requested=%d Types=%d"),
 			*QueryOwner.GetName(), int32(Spawner != nullptr), Count, EntityTypes.Num());
 #endif
-		// 0개 요청도 정상 종료로 알려야 스포너가 다음 생성 단계를 진행할 수 있다.
+		// 빈 요청에서도 스포너가 다음 단계로 넘어가도록 완료 통지
 		FinishedGeneratingSpawnPointsDelegate.ExecuteIfBound(Results);
 		return;
 	}
 
-	// 엔진이 비율별로 배분한 실제 합계로 폭과 행 수를 구해야 일부 타입이 빠져도 위치가 맞는다.
+	// 일부 타입의 배분 수량이 0인 경우까지 고려해 실제 할당량으로 격자 크기 계산
 	BuildResultsFromEntityTypes(Count, EntityTypes, Results);
 	int32 Total = 0;
 	for (const FMassEntitySpawnDataGeneratorResult& Result : Results)
@@ -43,13 +43,14 @@ void UACMassGridSpawnGenerator::Generate(UObject& QueryOwner,
 	const int32 Width = FMath::Clamp(Columns, 1, Total);
 	const int32 Rows = 1 + (Total - 1) / Width;
 	const double Step = FMath::Max(1.f, Spacing);
-	// 지면과 평행한 격자를 유지한다. 스포너의 Pitch·Roll·스케일은 간격과 높이에 반영하지 않는다.
+	// 높이와 간격이 변하지 않도록 스포너 회전 중 Yaw만 수평 격자에 적용
 	const FQuat Rotation = FRotator(0., Spawner->GetActorRotation().Yaw, 0.).Quaternion();
 	const FVector RowStep = Rotation.GetForwardVector() * Step;
 	const FVector ColumnStep = Rotation.GetRightVector() * Step;
 	FVector Origin = Spawner->GetActorLocation() + FVector::UpVector * HeightOffset;
 	if (bCentered)
 	{
+		// 마지막 행의 빈 슬롯까지 포함한 격자 외곽을 기준으로 원점 보정
 		Origin -= (RowStep * (Rows - 1) + ColumnStep * (Width - 1)) * 0.5;
 	}
 
@@ -59,13 +60,13 @@ void UACMassGridSpawnGenerator::Generate(UObject& QueryOwner,
 		Width, Rows, Step, *Origin.ToString());
 #endif
 
-	// 타입마다 슬롯을 0으로 되돌리면 서로 다른 타입이 같은 첫 행을 점유한다.
+	// 서로 다른 타입이 같은 슬롯을 점유하지 않도록 전체 결과에서 슬롯 번호 공유
 	int32 Slot = 0;
 	for (FMassEntitySpawnDataGeneratorResult& Result : Results)
 	{
 		Result.SpawnDataProcessor = UMassSpawnLocationProcessor::StaticClass();
 		FMassTransformsSpawnData& Data = Result.SpawnData.InitializeAs<FMassTransformsSpawnData>();
-		// 위치 프로세서가 타입별로 슬롯 순서를 다시 섞지 않게 한다.
+		// 타입별 생성 순서를 유지하기 위해 위치 프로세서의 무작위 재배치 비활성화
 		Data.bRandomize = false;
 		Data.Transforms.Reserve(Result.NumEntities);
 		for (int32 Index = 0; Index < Result.NumEntities; ++Index, ++Slot)

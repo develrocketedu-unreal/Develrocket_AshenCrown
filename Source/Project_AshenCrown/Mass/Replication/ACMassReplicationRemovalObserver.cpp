@@ -11,7 +11,7 @@
 UACMassReplicationRemovalObserver::UACMassReplicationRemovalObserver()
 	: Query(*this)
 {
-	// 리슨 서버 월드도 Observer 등록 시에는 Standalone일 수 있다. 실제 실행 시 네트워크 모드를 다시 확인한다.
+	// 등록 시 독립 실행 상태일 수 있는 리슨 호스트를 포함하고 실행 시 실제 네트워크 역할 재확인
 	ExecutionFlags = static_cast<int32>(EProcessorExecutionFlags::Standalone | EProcessorExecutionFlags::Server);
 	ObservedTypes.Add(FMassReplicatedAgentFragment::StaticStruct());
 	ObservedOperations = EMassObservedOperationFlags::DestroyEntity;
@@ -42,6 +42,7 @@ void UACMassReplicationRemovalObserver::Execute(FMassEntityManager& EntityManage
 #if !UE_BUILD_SHIPPING
 		const uint32 TraceID = AC::Mass::Debug::GetTraceID();
 #endif
+		// 같은 개체라도 연결마다 다른 복제 목록과 캐시를 사용하므로 접속자별 정리
 		for (const FMassClientHandle Client : Replication.GetClientReplicationHandles())
 		{
 			auto* Bubble = Replication.GetTypedClientBubble<AACMassClientBubbleInfo>(BubbleClass, Client);
@@ -50,12 +51,14 @@ void UACMassReplicationRemovalObserver::Execute(FMassEntityManager& EntityManage
 				continue;
 			}
 
+			auto& Handler = Bubble->GetHandler();
 			auto& ClientAgents = Replication.GetMutableClientReplicationInfoChecked(Client).AgentsData;
 			for (auto It = Chunk.CreateEntityIterator(); It; ++It)
 			{
-				// 이미 범위를 벗어난 개체는 Bubble에 없을 수 있다. 남아 있는 연결별 캐시는 항상 정리한다.
+				// 이미 범위를 벗어나 목록에서 빠진 개체도 연결별 캐시와 대기열에서 제거
 				const FMassNetworkID NetID = NetIDs[It].NetID;
-				[[maybe_unused]] const bool bRemoved = Bubble->GetHandler().RemoveAgent(NetID);
+				const bool bRemoved = Handler.RemoveAgent(NetID);
+				Handler.Budget.Forget(NetID.GetValue(), bRemoved);
 				ClientAgents.Remove(Chunk.GetEntity(It));
 #if !UE_BUILD_SHIPPING
 				if (TraceID && NetID.GetValue() == TraceID)
@@ -64,6 +67,10 @@ void UACMassReplicationRemovalObserver::Execute(FMassEntityManager& EntityManage
 						*AC::Mass::Debug::WorldLabel(Bubble->GetWorld()), Client.GetIndex(), TraceID, int32(bRemoved));
 				}
 #endif
+			}
+			if (Handler.GetAgents().IsEmpty())
+			{
+				Handler.Budget.ResetEmpty();
 			}
 		}
 	});

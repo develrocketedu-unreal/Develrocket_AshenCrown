@@ -1,10 +1,18 @@
 #pragma once
 
 #include "Engine/NetSerialization.h"
+#include "MassEntityTypes.h"
 #include "MassReplicationTransformHandlers.h"
 #include "ACMassReplicationTypes.generated.h"
 
-/** 위치와 수평 회전만 전송한다. 필드 순서나 정밀도를 바꾸면 양쪽 빌드와 초기 목록 크기를 함께 확인한다. */
+/** 같은 전투 우선순위 안에서 보스 등을 일반 병사보다 먼저 복제하기 위한 선택 태그 */
+USTRUCT()
+struct FACMassReplicationPriorityTag : public FMassTag
+{
+	GENERATED_BODY()
+};
+
+/** 위치와 수평 회전의 압축 전송 형식으로, 서버와 클라이언트 간 필드 순서와 정밀도 일치 필요 */
 USTRUCT()
 struct FACMassNetPose : public FReplicatedAgentPositionYawData
 {
@@ -12,13 +20,13 @@ struct FACMassNetPose : public FReplicatedAgentPositionYawData
 
 	bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess)
 	{
-		// 위치는 0.1cm 단위다. Mass의 Yaw는 라디안이고 회전 압축 함수는 도 단위를 받는다.
+		// 위치의 0.1cm 단위 양자화와 Yaw 압축을 위한 라디안·도 단위 변환
 		FVector_NetQuantize10 Location(GetPosition());
 		Location.NetSerialize(Ar, Map, bOutSuccess);
 		uint16 Heading = FRotator::CompressAxisToShort(FMath::RadiansToDegrees(GetYaw()));
 		Ar << Heading;
 		bOutSuccess &= !Ar.IsError();
-		// 읽기를 끝낸 뒤에만 반영한다. 전송 실패 여부는 bOutSuccess로 호출자에게 전달한다.
+		// 역직렬화 성공 시에만 위치와 회전 반영
 		if (Ar.IsLoading() && bOutSuccess)
 		{
 			SetPosition(Location);
@@ -34,7 +42,7 @@ struct TStructOpsTypeTraits<FACMassNetPose> : TStructOpsTypeTraitsBase2<FACMassN
 	enum { WithNetSerializer = true, WithNetSharedSerialization = true };
 };
 
-/** 기본 구조체의 NetworkID는 개체를, TemplateID는 생성 구성을 식별한다. 경로와 AI 상태는 서버에서 관리한다. */
+/** NetworkID로 개체를 구분하고 TemplateID로 생성 구성을 찾는 복제 데이터 */
 USTRUCT()
 struct FACMassReplicatedAgent : public FReplicatedAgentBase
 {
@@ -43,12 +51,20 @@ struct FACMassReplicatedAgent : public FReplicatedAgentBase
 	const FReplicatedAgentPositionYawData& GetPositionYaw() const { return PositionYaw; }
 	FReplicatedAgentPositionYawData& GetReplicatedPositionYawDataMutable() { return PositionYaw; }
 
+	/** 수신 위치로 속도를 역산하지 않도록 서버에서 확정한 이동 동작 */
+	UPROPERTY(Transient)
+	uint8 Locomotion = 0;
+
+	/** 일회성 공격의 서버 시작 시각(초), 요청 전이나 취소 시 0 전송 */
+	UPROPERTY(Transient)
+	float AttackStartSeconds = 0.f;
+
 private:
 	UPROPERTY(Transient)
 	FACMassNetPose PositionYaw;
 };
 
-/** 연결별 Fast Array의 항목 하나. 배열 인덱스는 바뀔 수 있으므로 기기 간 식별자로 쓰지 않는다. */
+/** 재정렬 가능한 배열 인덱스와 별개로 개체를 식별하는 연결별 Fast Array 항목 */
 USTRUCT()
 struct FACMassAgentItem : public FMassFastArrayItemBase
 {
