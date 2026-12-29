@@ -6,6 +6,8 @@
 #include "DrawDebugHelpers.h"
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
 AACFlowField::AACFlowField()
@@ -59,11 +61,17 @@ void AACFlowField::Build()
     Integration.Init(INDEX_NONE, Count);
     Direction.Init(FVector::ZeroVector, Count);
 
-    // 배치된 정적 지형만 검사. 이동 중인 Pawn은 제외
     UWorld* World = GetWorld();
     FCollisionQueryParams Params;
     Params.MobilityType = EQueryMobilityType::Static;
     Params.AddIgnoredActor(this);
+
+    // 필드 생성 시 플레이어와 유닛을 바닥·공간·이동 구간 검사에서 제외
+    for (TActorIterator<APawn> It(World); It; ++It)
+    {
+        Params.AddIgnoredActor(*It);
+    }
+
     const FCollisionShape Shape = FCollisionShape::MakeCapsule(44.0f, 96.0f);
     const FVector Lift(0.0, 0.0, 97.0);
     const FVector Probe(0.0, 0.0, 20.0);
