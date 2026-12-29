@@ -7,6 +7,12 @@ public class Project_AshenCrown : ModuleRules
 	public Project_AshenCrown(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+	
+		// 격자 생성기의 공개 기반 클래스가 MassSpawner 모듈에 있다.
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "MassSpawner" });
+
+		// 엔티티 쿼리와 접속자별 Fast Array 복제에 필요한 구현 의존성이다.
+		PrivateDependencyModuleNames.AddRange(new string[] { "MassCore", "MassEntity", "MassCommon", "MassNetwork", "MassReplication", "NetCore" });
 
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
