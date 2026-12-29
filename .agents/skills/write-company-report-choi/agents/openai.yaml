@@ -1,0 +1,4 @@
+interface:
+  display_name: "최형규 · 기업용 작업 보고서 작성"
+  short_description: "최형규 담당 작업을 모아 1팀 노션 작업 트래커에 기업용 일일 보고서를 작성합니다"
+  default_prompt: "$write-company-report-choi 오늘 최형규 담당 작업을 확인하고 기업협약 프로젝트 1팀 작업 트래커에 구현한 기능과 핵심 기술을 중심으로 보고서를 작성해 줘."
