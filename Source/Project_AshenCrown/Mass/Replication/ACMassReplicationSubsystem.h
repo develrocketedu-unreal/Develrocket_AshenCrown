@@ -1,9 +1,10 @@
 #pragma once
 
 #include "Subsystems/WorldSubsystem.h"
+#include "Project_AshenCrown/Mass/Debug/ACMassDebug.h"
 #include "ACMassReplicationSubsystem.generated.h"
 
-/** 월드마다 복제 목록(Bubble) 클래스를 등록한다. 템플릿 구성과 첫 접속보다 등록이 앞서야 한다. */
+/** 템플릿 구성과 첫 접속 전에 월드별 복제 목록(Bubble) 클래스를 등록하는 서브시스템 */
 UCLASS()
 class UACMassReplicationSubsystem : public UWorldSubsystem
 {
@@ -11,4 +12,11 @@ class UACMassReplicationSubsystem : public UWorldSubsystem
 
 public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+
+#if !UE_BUILD_SHIPPING
+	virtual void Deinitialize() override;
+
+	// PIE와 맵 전환 시 서로 다른 월드의 타이머와 기록 분리
+	AC::Mass::Debug::FWatch DebugWatch;
+#endif
 };

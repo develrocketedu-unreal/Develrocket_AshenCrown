@@ -4,7 +4,7 @@
 #include "MassObserverProcessor.h"
 #include "ACMassReplicationRemovalObserver.generated.h"
 
-/** 마지막 개체가 사라지면 다음 복제 단계가 실행되지 않을 수 있어 파괴 시점에 연결별 상태를 정리한다. */
+/** 마지막 개체 파괴 후 복제 단계가 생략돼도 연결별 상태를 정리하는 파괴 관찰자 */
 UCLASS()
 class UACMassReplicationRemovalObserver : public UMassObserverProcessor
 {

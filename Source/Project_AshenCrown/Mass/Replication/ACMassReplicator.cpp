@@ -1,6 +1,9 @@
 #include "ACMassReplicator.h"
 
 #include "ACMassClientBubble.h"
+#include "Project_AshenCrown/Mass/Animation/ACMassAnimationTrait.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "MassCommonFragments.h"
 #include "MassExecutionContext.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -9,33 +12,101 @@
 void UACMassReplicator::AddRequirements(FMassEntityQuery& EntityQuery)
 {
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
+	// 애니메이션 Trait이 없는 정적 개체도 같은 쿼리에서 복제하도록 선택 항목으로 등록
+	EntityQuery.AddRequirement<FACMassAnimationRequestFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+	EntityQuery.AddRequirement<FMassReplicationViewerInfoFragment>(EMassFragmentAccess::ReadOnly);
 }
 
 void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context, FMassReplicationContext& ReplicationContext)
 {
 #if UE_REPLICATION_COMPILE_SERVER_CODE
 	TRACE_CPUPROFILER_EVENT_SCOPE(ACMass_ReplicateChunk);
-	// 엔진이 같은 클래스 기본 객체(CDO)를 여러 연결에서 공유한다. 청크 뷰와 연결 상태는 멤버로 보관하지 않는다.
+	// 여러 연결이 공유하는 클래스 기본 객체(CDO)에 상태가 남지 않도록 청크 뷰와 연결 정보의 수명 제한
 	FMassReplicationSharedFragment& Shared = Context.GetMutableSharedFragment<FMassReplicationSharedFragment>();
-	FACMassClientBubbleHandler& Bubble =
-		Shared.GetTypedClientBubbleInfoChecked<AACMassClientBubbleInfo>(Shared.CurrentClientHandle).GetHandler();
+	AACMassClientBubbleInfo& BubbleInfo =
+		Shared.GetTypedClientBubbleInfoChecked<AACMassClientBubbleInfo>(Shared.CurrentClientHandle);
+	FACMassClientBubbleHandler& Bubble = BubbleInfo.GetHandler();
+	FACMassReplicationBudget& Budget = Bubble.Budget;
+	const FACMassReplicationLimits& Limits = BubbleInfo.GetLimits();
 	const FMassReplicationParameters& Params = Context.GetConstSharedFragment<FMassReplicationParameters>();
 	const TConstArrayView<FTransformFragment> Transforms = Context.GetFragmentView<FTransformFragment>();
 	const TArrayView<FMassReplicatedAgentFragment> Agents = Context.GetMutableFragmentView<FMassReplicatedAgentFragment>();
 
+	const auto Requests = Context.GetFragmentView<FACMassAnimationRequestFragment>();
+	const auto NetIDs = Context.GetFragmentView<FMassNetworkIDFragment>();
+	const auto ViewerInfo = Context.GetFragmentView<FMassReplicationViewerInfoFragment>();
+	const auto LODs = Context.GetMutableFragmentView<FMassReplicationLODFragment>();
+	const bool bImportant = Context.DoesArchetypeHaveTag<FACMassReplicationPriorityTag>();
+	const float CombatSq = FMath::Square(Limits.CombatRadiusCm);
+	const float LeadSq = FMath::Square(Limits.CombatRadiusCm + Limits.CombatLeadCm);
+	const float RangeSq = FMath::Square(Params.LODDistance[EMassLOD::Off]);
+	const APlayerController* Controller = Cast<APlayerController>(BubbleInfo.GetOwner());
+	const APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
+	const FVector PawnLocation = Pawn ? Pawn->GetActorLocation() : FVector::ZeroVector;
+
+	Budget.BeginGather(GFrameCounter);
+	for (auto It = Context.CreateEntityIterator(); It; ++It)
+	{
+		auto& LOD = LODs[It].LOD;
+		float DistanceSq = ViewerInfo[It].ClosestViewerDistanceSq;
+		// 3인칭 카메라와 소유 Pawn 중 더 가까운 위치를 기준으로 전투 거리 계산
+		if (Pawn)
+		{
+			const float PawnSq = static_cast<float>(FVector::DistSquared(PawnLocation, Transforms[It].GetTransform().GetLocation()));
+			DistanceSq = FMath::Min(DistanceSq, PawnSq);
+		}
+		const bool bCombat = CombatSq > 0.f && DistanceSq <= CombatSq;
+		if (DistanceSq < RangeSq)
+		{
+			if (bCombat || bImportant)
+			{
+				// 거리별 인원 제한 이후에도 근접·중요 대상이 우선순위 경쟁에 참여하도록 후보 복원
+				LOD = EMassLOD::High;
+			}
+			else if (CombatSq > 0.f && DistanceSq <= LeadSq && LOD == EMassLOD::Off)
+			{
+				// 전투 반경에 접근하는 개체를 미리 등록하기 위한 중간 LOD 후보 복원
+				LOD = EMassLOD::Medium;
+			}
+		}
+
+		FMassReplicatedAgentData& State = Agents[It].AgentData;
+		const uint32 ID = NetIDs[It].NetID.GetValue();
+		if (LOD < EMassLOD::Off && ID != 0 && FMath::IsFinite(DistanceSq))
+		{
+			Budget.Observe(ID, DistanceSq, bCombat, bImportant, State.LastUpdateTime + Params.UpdateInterval[LOD]);
+			if (Budget.IsSelected(ID))
+			{
+				continue;
+			}
+		}
+
+		// 목록에서 제외된 기존 개체는 엔진의 Remove 콜백으로 정리하고 핸들 없는 대기 상태만 초기화
+		LOD = EMassLOD::Off;
+		if (!State.Handle.IsValid())
+		{
+			State.Invalidate();
+		}
+	}
+
 #if !UE_BUILD_SHIPPING
-	// 필터는 청크마다 한 번만 읽는다. 추적하지 않을 때는 추가 Fragment 조회도 생략한다.
 	const uint32 TraceID = AC::Mass::Debug::GetTraceID();
-	const auto NetIDs = TraceID ? Context.GetFragmentView<FMassNetworkIDFragment>() : TConstArrayView<FMassNetworkIDFragment>();
 #endif
 
-	// 최초 진입 시 NetworkID와 TemplateID는 엔진이 채운다. 여기서는 현재 위치와 방향을 함께 싣는다.
+	// 엔진이 지정한 NetworkID와 TemplateID에 최초 진입 시점의 위치와 방향 추가
 	auto Add = [&](FMassExecutionContext& Chunk, int32 Index, FACMassReplicatedAgent& Agent, FMassClientHandle)
 	{
+		if (!Budget.TryAdmit(Agent.GetNetID().GetValue(), Bubble.GetAgents().Num(), Limits.Capacity))
+		{
+			return FMassReplicatedAgentHandle();
+		}
 		const FTransform& Transform = Transforms[Index].GetTransform();
 		FReplicatedAgentPositionYawData& Data = Agent.GetReplicatedPositionYawDataMutable();
 		Data.SetPosition(Transform.GetLocation());
 		Data.SetYaw(static_cast<float>(FMath::DegreesToRadians(Transform.Rotator().Yaw)));
+		// 중도 접속 시 남은 공격 구간만 재생할 수 있도록 서버의 시작 시각 전달
+		Agent.Locomotion = Requests.IsEmpty() ? 0 : uint8(Requests[Index].Locomotion);
+		Agent.AttackStartSeconds = Requests.IsEmpty() ? 0.f : Requests[Index].AttackStartSeconds;
 		const FMassReplicatedAgentHandle NewHandle = Bubble.AddAgent(Chunk.GetEntity(Index), Agent);
 #if !UE_BUILD_SHIPPING
 		if (TraceID && Agent.GetNetID().GetValue() == TraceID)
@@ -49,39 +120,50 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 	auto Update = [&](FMassExecutionContext&, int32 Index, EMassLOD::Type LOD, double Now,
 		FMassReplicatedAgentHandle Handle, FMassClientHandle)
 	{
-		// AgentData는 연결마다 교체된다. 먼 플레이어의 갱신 주기를 가까운 플레이어와 공유하면 안 된다.
+		// 가까운 플레이어와 먼 플레이어가 서로 다른 주기로 갱신되도록 연결별 검사 시각 사용
 		FMassReplicatedAgentData& State = Agents[Index].AgentData;
-		if (Now - State.LastUpdateTime >= Params.UpdateInterval[LOD])
+		if (Now - State.LastUpdateTime >= Params.UpdateInterval[LOD] && Budget.TryCheckPose(NetIDs[Index].NetID.GetValue()))
 		{
 			State.LastUpdateTime = Now;
-#if !UE_BUILD_SHIPPING
-			const FACMassAgentItem* Watched = TraceID && NetIDs[Index].NetID.GetValue() == TraceID
-				? &Bubble.GetAgentItem(Handle) : nullptr;
-			const int32 PreviousKey = Watched ? Watched->ReplicationKey : 0;
-#endif
-			// 검사 주기가 돌아와도 위치나 Yaw가 허용치를 넘을 때만 엔진이 항목을 갱신한다.
+			FACMassAgentItem& Item = Bubble.GetAgentItem(Handle);
+			const int32 PreviousKey = Item.ReplicationKey;
+			// 위치가 그대로인 공격 시작·취소도 전송하고 같은 프레임의 이동과 하나의 변경으로 집계
 			Bubble.Transforms.SetBubblePositionYawFromTransform(Handle, Transforms[Index].GetTransform());
-#if !UE_BUILD_SHIPPING
-			// 키가 바뀌었다는 뜻은 전송할 변경이 생겼다는 것이다. 원격 도착은 ClientChange에서 확인한다.
-			if (Watched && Watched->ReplicationKey != PreviousKey)
+			const float Start = Requests.IsEmpty() ? 0.f : Requests[Index].AttackStartSeconds;
+			const uint8 Motion = Requests.IsEmpty() ? 0 : uint8(Requests[Index].Locomotion);
+			if (Item.Agent.AttackStartSeconds != Start || Item.Agent.Locomotion != Motion)
 			{
-				AC::Mass::Debug::LogAgent(&ReplicationContext.World, TEXT("ServerDirty"), Watched->Agent, Shared.CurrentClientHandle.GetIndex());
+				Item.Agent.Locomotion = Motion;
+				Item.Agent.AttackStartSeconds = Start;
+				// 위치 변경으로 이미 갱신한 복제 키의 중복 증가 방지
+				if (Item.ReplicationKey == PreviousKey)
+				{
+					Bubble.MarkItemDirty(Item);
+				}
 			}
+			if (Item.ReplicationKey != PreviousKey)
+			{
+				const uint32 ID = Item.Agent.GetNetID().GetValue();
+				Budget.NoteChanged(ID);
+#if !UE_BUILD_SHIPPING
+				if (TraceID && ID == TraceID)
+				{
+					AC::Mass::Debug::LogAgent(&ReplicationContext.World, TEXT("ServerDirty"), Item.Agent, Shared.CurrentClientHandle.GetIndex());
+				}
 #endif
+			}
 		}
 	};
 
 	auto Remove = [&](FMassExecutionContext&, FMassReplicatedAgentHandle Handle, FMassClientHandle)
 	{
-		// 범위를 벗어나 목록에서 빠진 경우에도 서버의 엔티티는 계속 살아 있을 수 있다.
+		// 복제 범위 이탈 시 서버 엔티티는 유지하고 해당 연결의 전송 기록과 목록에서만 제거
+		const FACMassReplicatedAgent& Agent = Bubble.GetAgentChecked(Handle);
+		Budget.Forget(Agent.GetNetID().GetValue(), true);
 #if !UE_BUILD_SHIPPING
-		if (TraceID)
+		if (TraceID && Agent.GetNetID().GetValue() == TraceID)
 		{
-			const FACMassReplicatedAgent& Agent = Bubble.GetAgentChecked(Handle);
-			if (Agent.GetNetID().GetValue() == TraceID)
-			{
-				AC::Mass::Debug::LogAgent(&ReplicationContext.World, TEXT("ServerRemove"), Agent, Shared.CurrentClientHandle.GetIndex());
-			}
+			AC::Mass::Debug::LogAgent(&ReplicationContext.World, TEXT("ServerRemove"), Agent, Shared.CurrentClientHandle.GetIndex());
 		}
 #endif
 		Bubble.RemoveAgentChecked(Handle);
