@@ -1,0 +1,4 @@
+interface:
+  display_name: "세부 업무 개발 순서 추천"
+  short_description: "프로젝트명이나 노션 링크로 세부 업무를 찾아 개발 순서와 다음 할 일을 알려줍니다"
+  default_prompt: "$suggest-task-order 이 프로젝트의 세부 업무를 어떤 순서로 개발하면 좋을지, 지금 먼저 할 일과 함께 알려줘."

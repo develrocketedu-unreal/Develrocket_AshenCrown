@@ -5,7 +5,9 @@ GitHub Desktop의 "Generate commit message with Copilot"을 포함하여, 커밋
 ### 제목 (Summary)
 
 - 반드시 `<유형>: <한국어 요약>` 형식의 한 줄로 작성한다. 영문 UI나 기존 영문 커밋에 관계없이 요약은 한국어로 작성한다.
-- 유형은 `Add`, `Update`, `Fix`, `Refactor`, `Optimize`, `Remove`, `Docs`, `Test`, `Build`, `Chore` 중 주된 변경 목적에 맞게 하나를 선택하고 대소문자를 유지한다.
+- 유형은 `Feat`, `Add`, `Update`, `Fix`, `Refactor`, `Optimize`, `Remove`, `Docs`, `Test`, `Build`, `Chore` 중 주된 변경 목적에 맞게 하나를 선택하고 대소문자를 유지한다.
+  - `Feat`는 C++이나 블루프린트 등으로 새 기능이나 동작을 구현할 때 사용한다. 기능 구현에 필요한 에셋을 함께 추가해도 `Feat`를 사용한다. 예시 `Feat: 플레이어 상태 GAS 초기화 구현`
+  - `Add`는 새 동작 구현 없이 메시, 애니메이션, 사운드, 데이터 에셋 등 리소스를 추가할 때 사용한다. 예시 `Add: 전사 공격 애니메이션 세트 추가`
 - 핵심 변경을 간결한 한국어 명사형으로 요약한다. `Refactor`는 동작을 유지하는 코드 구조 개선에 사용한다.
 
 ### 설명 (Description)
