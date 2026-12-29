@@ -50,6 +50,13 @@ void AACUnitPawn::BeginPlay()
     // 자식 BP의 최대 속도 적용 및 배치 높이에 이동 평면 고정
     PawnMovement->MaxSpeed = MoveSpeed;
     PawnMovement->SetPlaneConstraintOrigin(GetActorLocation());
+
+    // 이번 경로 실험에서만 유닛끼리 막히는 현상 분리
+    if (bUseFlowField)
+    {
+        Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+    }
+
 #if ENABLE_DRAW_DEBUG
     SetActorTickEnabled(bShowDebugShape && GetNetMode() != NM_DedicatedServer);
 #else

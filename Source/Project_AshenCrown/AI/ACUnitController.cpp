@@ -1,11 +1,14 @@
 ﻿#include "ACUnitController.h"
 
 #include "ACUnitPawn.h"
+#include "ACFlowField.h"
+#include "GameFramework/PawnMovementComponent.h"
 #include "BehaviorTree/BehaviorTree.h"
 #include "BehaviorTree/BlackboardComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+
 
 // BB_Unit과 동일한 블랙보드 키 이름
 namespace ACUnitBlackboard
@@ -25,7 +28,30 @@ void AACUnitController::OnPossess(APawn* InPawn)
     }
 
     AACUnitPawn* Unit = Cast<AACUnitPawn>(InPawn);
-    if (!Unit || !Unit->GetBehaviorTree())
+    bHasFlowPoint = false;
+    if (!Unit)
+    {
+        return;
+    }
+
+    // 필드가 누락돼도 NavMesh 추적으로 넘어가지 않도록 먼저 분기
+    if (Unit->UsesFlowField())
+    {
+        GetWorldTimerManager().ClearTimer(TargetSearchTimerHandle);
+        StopMovement();
+        Unit->ConsumeMovementInputVector();
+        if (UPawnMovementComponent* Move = Unit->GetMovementComponent())
+        {
+            Move->StopMovementImmediately();
+        }
+        if (!IsValid(Unit->GetFlowField()))
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[AC Flow] Missing field on %s"), *GetNameSafe(Unit));
+        }
+        return;
+    }
+
+    if (!Unit->GetBehaviorTree())
     {
         UE_LOG(LogTemp, Warning, TEXT("Check ACUnitPawn and its Behavior Tree on %s"), *GetNameSafe(InPawn));
         return;
@@ -50,8 +76,7 @@ void AACUnitController::OnPossess(APawn* InPawn)
     UpdateTarget();
 
     // 늦게 생성된 플레이어도 찾기 위한 타겟 검사 타이머 등록
-    GetWorldTimerManager().SetTimer(TargetSearchTimerHandle, this,
-        &AACUnitController::UpdateTarget, TargetSearchInterval, true);
+    GetWorldTimerManager().SetTimer(TargetSearchTimerHandle, this, &AACUnitController::UpdateTarget, TargetSearchInterval, true);
 }
 
 void AACUnitController::UpdateTarget()
@@ -140,4 +165,82 @@ void AACUnitController::OnUnPossess()
     }
 
     Super::OnUnPossess();
+}
+
+void AACUnitController::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+
+    AACUnitPawn* Unit = Cast<AACUnitPawn>(GetPawn());
+    if (!HasAuthority() || !IsValid(Unit) || !Unit->UsesFlowField())
+    {
+        return;
+    }
+
+    // 필드 조회부터 유닛별 이동 입력까지의 비용
+    TRACE_CPUPROFILER_EVENT_SCOPE(AC_Flow_Follow);
+    UPawnMovementComponent* Move = Unit->GetMovementComponent();
+    if (!Move || DeltaSeconds <= 0.0f)
+    {
+        return;
+    }
+
+    // 잘못된 경로에서 이전 입력과 관성 제거
+    const auto Halt = [&]()
+    {
+        bHasFlowPoint = false;
+        Unit->ConsumeMovementInputVector();
+        Move->StopMovementImmediately();
+    };
+
+    AACFlowField* Field = Unit->GetFlowField();
+    const FVector Feet = Unit->GetNavAgentLocation();
+    FVector Direction, CellCenter;
+    if (!Unit->IsAlive() || !IsValid(Field) || !Field->Sample(Feet, Direction, CellCenter))
+    {
+        Halt();
+        return;
+    }
+
+    // 경유점 도착 허용 오차(cm)
+    constexpr double Tolerance = 2.0;
+    if (!bHasFlowPoint || FVector::DistSquared2D(Feet, FlowPoint) <= FMath::Square(Tolerance))
+    {
+        // 셀 경계에서 바로 꺾지 않고 중심에 도달한 뒤 방향 전환
+        FlowPoint = CellCenter;
+        if (FVector::DistSquared2D(Feet, CellCenter) <= FMath::Square(Tolerance))
+        {
+            if (Direction.IsNearlyZero())
+            {
+                Halt();
+                return;
+            }
+            // 8방향 단위 벡터를 축별 한 칸 이동량(-1, 0, 1)으로 복원
+            const FVector Step(FMath::RoundToInt(Direction.X),FMath::RoundToInt(Direction.Y), 0.0);
+            FlowPoint = CellCenter + Step * static_cast<double>(AACFlowField::CellSize);
+        }
+        bHasFlowPoint = true;
+    }
+
+    // 회전할 때만 이전 방향의 관성 제거
+    const FVector Delta = FlowPoint - Feet;
+    const FVector Input = Delta.GetSafeNormal2D();
+    if (FVector::DotProduct(Move->Velocity, Input) < 0.99 * Move->Velocity.Size2D())
+    {
+        Move->StopMovementImmediately();
+    }
+
+    // 경유점을 지나치지 않도록 현재 속도와 입력 크기를 함께 제한
+    const double MaxSpeed = Move->GetMaxSpeed();
+    if (MaxSpeed <= 0.0)
+    {
+        Halt();
+        return;
+    }
+    const double Limit = FMath::Min(MaxSpeed, Delta.Size2D() / DeltaSeconds);
+    Move->Velocity = Move->Velocity.GetClampedToMaxSize(Limit);
+    const float Scale = static_cast<float>(Limit / MaxSpeed);
+    SetControlRotation(Input.Rotation());
+    Unit->FaceRotation(GetControlRotation(), DeltaSeconds);
+    Unit->AddMovementInput(Input, Scale);
 }
