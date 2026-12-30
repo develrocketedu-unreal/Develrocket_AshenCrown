@@ -1,7 +1,11 @@
 #include "ACMassDebug.h"
+#if WITH_EDITOR
+#include "ACMassEditorStats.h"
+#endif
 
 #if !UE_BUILD_SHIPPING
 
+#include "ACMassSignals.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -34,6 +38,14 @@ namespace AC::Mass::Debug
 {
 	// 단일 프로세스 PIE의 여러 월드에서 공유하는 NetworkID 필터
 	static uint32 TraceID = 0;
+
+	static TAutoConsoleVariable<int32> Audit(TEXT("ac.Mass.Audit"), 0,
+		TEXT("근접 ID 대조·공격 예고 시각 계측. 추가 대역폭 사용. 서버와 클라이언트에서 1로 활성화"));
+
+	bool IsAuditEnabled()
+	{
+		return Audit.GetValueOnGameThread() != 0;
+	}
 
 	uint32 GetTraceID()
 	{
@@ -72,9 +84,9 @@ namespace AC::Mass::Debug
 		const FReplicatedAgentPositionYawData& Pose = Agent.GetPositionYaw();
 		// 복제 좌표와 실제 Transform을 비교하기 위한 Yaw 각도의 부호 범위 통일
 		const float YawDegrees = FRotator3f::NormalizeAxis(FMath::RadiansToDegrees(Pose.GetYaw()));
-		return FString::Printf(TEXT("Event=%s Client=%d NetID=%u Template=%llu Pos=(%s) YawDeg=%.3f Locomotion=%s AttackStart=%.3f"),
+		return FString::Printf(TEXT("Event=%s Client=%d NetID=%u Template=%llu Pos=(%s) YawDeg=%.3f Locomotion=%s ActionStart=%.3f ActionIndex=%u"),
 			Event, ClientIndex, Agent.GetNetID().GetValue(), Agent.GetTemplateID().GetHash64(),
-			*Pose.GetPosition().ToString(), YawDegrees, *MotionName(EACMassMotion(Agent.Locomotion)), Agent.AttackStartSeconds);
+			*Pose.GetPosition().ToString(), YawDegrees, *MotionName(EACMassMotion(Agent.Locomotion)), Agent.ActionStartSeconds, uint32(Agent.ActionClip));
 	}
 
 	void LogAgent(const UWorld* World, const TCHAR* Event, const FACMassReplicatedAgent& Agent, int32 ClientIndex)
@@ -133,7 +145,8 @@ namespace AC::Mass::Debug
 		int32 Requests = 0;
 		int32 Showcase = 0;
 		int32 MissingPlayback = 0;
-		int32 Clips[4] = {};
+		TMap<FName, int32> Clips;
+		int32 Blends = 0;
 		int32 InvalidClips = 0;
 		int32 OffLOD = 0;
 		int32 StaticRepresentations = 0;
@@ -144,6 +157,9 @@ namespace AC::Mass::Debug
 		int32 FoundIn = 0;
 		int32 Waiting = 0;
 		int32 HeldSlots = 0;
+		int32 CombatMissing = 0;
+		int32 RemoteMissing = 0;
+		int32 ActiveWarnings = 0;
 		FString TargetState;
 		TArray<FString> Lines;
 
@@ -189,6 +205,7 @@ namespace AC::Mass::Debug
 			const auto Playback = Chunk.GetFragmentView<FACMassAnimationFragment>();
 			const auto Samples = Chunk.GetFragmentView<FACMassLocomotionSampleFragment>();
 			const auto* Settings = Chunk.GetConstSharedFragmentPtr<FACMassAnimationParameters>();
+			const bool bHasAttack = Settings && Settings->FindClip(TEXT("Attack")) != INDEX_NONE;
 			Out.Requests += Requests.Num();
 			if (Settings && Settings->Mode == EACMassMotion::Showcase)
 			{
@@ -211,12 +228,20 @@ namespace AC::Mass::Debug
 				}
 				Out.OffLOD += !LODs.IsEmpty() && LODs[It].LOD == EMassLOD::Off;
 				Out.StaticRepresentations += !Reps.IsEmpty() && Reps[It].CurrentRepresentation == EMassRepresentationType::StaticMeshInstance;
-				if (!Playback.IsEmpty())
+				// 잘못된 수신 인덱스로 이동 동작에 복귀한 경우에도 설정 불일치 감지
+				if (!Requests.IsEmpty() && Requests[It].ActionStartSeconds > 0.f && (!Settings ||
+					(Requests[It].ActionClip == FACMassAnimationRequestFragment::DefaultAttack
+						? !bHasAttack : Requests[It].ActionClip >= Settings->NumClips())))
+				{
+					++Out.InvalidClips;
+				}
+				else if (!Playback.IsEmpty())
 				{
 					const int32 Clip = int32(Playback[It].Clip);
-					if (Clip < int32(UE_ARRAY_COUNT(Out.Clips)))
+					if (Settings && Clip < Settings->NumClips() && FMath::IsFinite(Playback[It].Phase)
+						&& Playback[It].Phase >= 0.f && Playback[It].Phase < 1.f)
 					{
-						++Out.Clips[Clip];
+						++Out.Clips.FindOrAdd(Settings->GetKey(Clip));
 					}
 					else
 					{
@@ -268,8 +293,8 @@ namespace AC::Mass::Debug
 				}
 				if (!Requests.IsEmpty())
 				{
-					Out.TargetState.Appendf(TEXT(" ConfigMode=%s Locomotion=%s AttackStart=%.3f"),
-						Settings ? *MotionName(Settings->Mode) : TEXT("Missing"), *MotionName(Requests[It].Locomotion), Requests[It].AttackStartSeconds);
+					Out.TargetState.Appendf(TEXT(" ConfigMode=%s Locomotion=%s ActionStart=%.3f ActionIndex=%u"),
+						Settings ? *MotionName(Settings->Mode) : TEXT("Missing"), *MotionName(Requests[It].Locomotion), Requests[It].ActionStartSeconds, uint32(Requests[It].ActionClip));
 				}
 				else
 				{
@@ -277,7 +302,7 @@ namespace AC::Mass::Debug
 				}
 				if (!Playback.IsEmpty())
 				{
-					Out.TargetState.Appendf(TEXT(" Clip=%s Phase=%.3f"), *MotionName(Playback[It].Clip), Playback[It].Phase);
+					Out.TargetState.Appendf(TEXT(" Clip=%s Phase=%.3f"), Settings ? *Settings->GetKey(Playback[It].Clip).ToString() : TEXT("Missing"), Playback[It].Phase);
 				}
 				Out.Lines.Add(TEXT("Event=Entity ") + Out.TargetState);
 			}
@@ -335,6 +360,7 @@ namespace AC::Mass::Debug
 			const int32 ClientIndex = Handler.GetDebugClientIndex();
 			++Out.Bubbles;
 			Out.Items += Agents.Num();
+			Out.RemoteMissing += Bubble->GetAuditMissing();
 			const FACMassAgentItem* Found = Target == 0 ? nullptr : Agents.FindByPredicate(
 				[Target](const FACMassAgentItem& Item) { return Item.Agent.GetNetID().GetValue() == Target; });
 			Out.FoundIn += int32(Found != nullptr);
@@ -342,6 +368,7 @@ namespace AC::Mass::Debug
 			{
 				Out.Lines.Add(FString::Printf(TEXT("Event=Bubble Client=%d Name=%s Owner=%s Items=%d Target=%u Found=%d"),
 					ClientIndex, *Bubble->GetName(), *GetNameSafe(Bubble->GetOwner()), Agents.Num(), Target, int32(Found != nullptr)));
+				Out.Lines.Add(Bubble->GetAuditSummary());
 				if (Found)
 				{
 					Out.Lines.Add(DescribeAgent(TEXT("BubblePose"), Found->Agent, ClientIndex));
@@ -352,6 +379,7 @@ namespace AC::Mass::Debug
 			{
 				const auto& Stats = Handler.Budget.GetStats();
 				Out.Waiting += Stats.Waiting;
+				Out.CombatMissing += Stats.CombatMissing;
 				Out.HeldSlots += Handler.Budget.HeldSlots();
 				if (bDetail)
 				{
@@ -361,6 +389,12 @@ namespace AC::Mass::Debug
 						ClientIndex, Limits.Capacity, Stats.Candidates, Stats.Selected, Stats.Combat,
 						Stats.Important, Stats.Waiting, Handler.Budget.HeldSlots(), Stats.PeakOverflow, Stats.PeakAdds, Stats.PeakChecks, Stats.PeakChanged, State.WrittenDeltas,
 						(State.WrittenBits + 7) / 8, (State.PeakDeltaBits + 7) / 8));
+					Out.Lines.Add(FString::Printf(TEXT("Event=Policy Client=%d Normal=%d Target=%d CombatReserve=%d Swap=%d Retires=%d Delayed=%d ")
+						TEXT("CombatMissing=%d MissingID=%u PeakCombatMissing=%d PeakHeld=%d OldestWaitMs=%.1f PeakWaitMs=%.1f PeakConfirmMs=%.1f ")
+						TEXT("AddsLimit=%d PoseLimit=%d LastBytes=%d BurstPlans=%d ThrottledPlans=%d PreloadPlans=%d"),
+						ClientIndex, Limits.NormalTarget(), Stats.Target, Limits.CombatReserve, Limits.SwapBatch, Stats.PlannedRetires,
+						Stats.Delayed, Stats.CombatMissing, Stats.MissingID, Stats.PeakCombatMissing, Stats.PeakHeld, Stats.OldestWaitMs,
+						Stats.PeakWaitMs, Stats.PeakConfirmMs, Stats.AddLimit, Stats.CheckLimit, Stats.LastBytes, Stats.BurstPlans, Stats.ThrottledPlans, Stats.PreloadPlans));
 					if (Stats.Candidates > Limits.Capacity)
 					{
 						Out.Lines.Add(FString::Printf(TEXT("Event=Hint Code=ConnectionLimit Client=%d 후보 %d개 중 연결 한도 %d개 적용, 거리와 전투 우선순위 확인"),
@@ -433,7 +467,14 @@ namespace AC::Mass::Debug
 			const IConsoleVariable* Phase = IConsoleManager::Get().FindConsoleVariable(TEXT("ac.Mass.Anim.Phase"));
 			const int32 Override = Mode ? Mode->GetInt() : -1;
 			const float Fixed = Phase ? Phase->GetFloat() : -1.f;
-			Data.Lines.Add(FString::Printf(TEXT("Event=PlaybackConfig Showcase=%d Override=%d FixedPhase=%.3f"), Data.Showcase, Override, Fixed));
+			const IConsoleVariable* Preview = IConsoleManager::Get().FindConsoleVariable(TEXT("ac.Mass.Anim.Clip"));
+			const int32 PreviewIndex = Preview ? Preview->GetInt() : -1;
+			Data.Lines.Add(FString::Printf(TEXT("Event=PlaybackConfig Showcase=%d Override=%d FixedPhase=%.3f PreviewIndex=%d"),
+				Data.Showcase, Override, Fixed, PreviewIndex));
+			if (PreviewIndex >= 0)
+			{
+				Data.Hint(TEXT("ClipOverride"), TEXT("베이크 인덱스 미리 보기 설정 중. ac.Mass.Anim.Clip -1 로 해제"));
+			}
 			if (Override >= 0 && Override <= int32(EACMassMotion::Showcase))
 			{
 				Data.Hint(TEXT("ModeOverride"), TEXT("개발용 강제 동작 적용 중. ac.Mass.Anim.Mode -1 로 설정 복원"));
@@ -458,18 +499,58 @@ namespace AC::Mass::Debug
 			return false;
 		}
 		ReadEntities(*Manager, Target, Data);
+		if (const auto* System = World->GetSubsystem<UACMassReplicationSubsystem>())
+		{
+			Data.Blends = System->GetBlendCount();
+		}
+		Data.Clips.KeySort(FNameLexicalLess{});
+		for (const auto& Entry : Data.Clips)
+		{
+			Data.Lines.Add(FString::Printf(TEXT("Event=Clip Key=%s Count=%d"), *Entry.Key.ToString(), Entry.Value));
+		}
 		ReadVisualization(World, Data, bDetail);
 		ReadBubbles(World, Target, Data, bDetail);
+		if (const auto* Signals = World->GetSubsystem<UACMassSignals>())
+		{
+			Data.ActiveWarnings = Signals->GetLocalWarnings().Num();
+			if (bDetail)
+			{
+				Data.Lines.Add(Signals->GetDiagnostics());
+			}
+		}
 		return true;
 	}
+
+#if WITH_EDITOR
+	// 디버그 덤프와 같은 기준으로 계산하며 Mass 처리 도중에는 조회 생략
+	FString GetEditorStats(UWorld* World)
+	{
+		if (!IsValid(World) || World->bIsTearingDown)
+		{
+			return FString();
+		}
+
+		FSnapshot Data;
+		if (!Capture(World, 0, false, Data))
+		{
+			return FString::Printf(TEXT("%s · Mass 초기화 또는 처리 중"), *GetNameSafe(World));
+		}
+
+		return FString::Printf(TEXT("%s (%s)  |  엔티티 %d · 연결 %d개 전송 목록 합계 %d · 보간 %d\n")
+			TEXT("등록 %d (임포스터 %d) · LOD 제외 %d · 재생 종류 %d · 잘못된 위치 %d / 클립 %d · 중복 ID %d"),
+			*GetNameSafe(World), NetModeName(World), Data.Total, Data.Bubbles, Data.Items, Data.Blends,
+			Data.Instances, Data.Impostors, Data.OffLOD, Data.Clips.Num(), Data.InvalidTransforms, Data.InvalidClips, Data.DuplicateIDs);
+	}
+#endif
 
 	static FString Summary(const FSnapshot& Data, const uint32 Target)
 	{
 		return FString::Printf(TEXT("Transforms=%d Replicated=%d InvalidTransforms=%d Bubbles=%d Items=%d ExampleID=%u Target=%u Matches=%d ")
-			TEXT("DuplicateIDs=%d FoundIn=%d Waiting=%d HeldSlots=%d ISM=%d Impostors=%d OffLOD=%d AnimEntities=%d Idle=%d Walk=%d Jog=%d Attack=%d InvalidClips=%d"),
+			TEXT("DuplicateIDs=%d FoundIn=%d Waiting=%d HeldSlots=%d CombatMissing=%d RemoteMissing=%d ActiveWarnings=%d ISM=%d Impostors=%d OffLOD=%d AnimEntities=%d Idle=%d Walk=%d Jog=%d Attack=%d InvalidClips=%d ActiveBlends=%d ClipTypes=%d"),
 			Data.Total, Data.Replicated, Data.InvalidTransforms, Data.Bubbles, Data.Items, Data.ExampleID, Target, Data.Matches,
-			Data.DuplicateIDs, Data.FoundIn, Data.Waiting, Data.HeldSlots, Data.Instances, Data.Impostors, Data.OffLOD,
-			Data.Requests, Data.Clips[0], Data.Clips[1], Data.Clips[2], Data.Clips[3], Data.InvalidClips);
+			Data.DuplicateIDs, Data.FoundIn, Data.Waiting, Data.HeldSlots, Data.CombatMissing, Data.RemoteMissing, Data.ActiveWarnings, Data.Instances, Data.Impostors, Data.OffLOD,
+			Data.Requests, Data.Clips.FindRef(TEXT("Idle")), Data.Clips.FindRef(TEXT("Walk")), Data.Clips.FindRef(TEXT("Jog")),
+			Data.Clips.FindRef(TEXT("Attack")), Data.InvalidClips, Data.Blends, Data.Clips.Num());
 	}
 
 	static double ServerClock(const UWorld* World)

@@ -19,6 +19,8 @@ namespace AC::Mass::Animation
 #if !UE_BUILD_SHIPPING
 	static TAutoConsoleVariable<int32> ModeOverride(TEXT("ac.Mass.Anim.Mode"), -1,
 		TEXT("-1: 설정값, 0: 대기, 1: 걷기, 2: 달리기, 3: 공격 반복, 4: 속도 기반, 5: 동작 비교"));
+	static TAutoConsoleVariable<int32> PreviewClip(TEXT("ac.Mass.Anim.Clip"), -1,
+		TEXT("베이크 순서 기준 미리 보기 인덱스, -1로 해제"));
 	static TAutoConsoleVariable<float> FixedPhase(TEXT("ac.Mass.Anim.Phase"), -1.f,
 		TEXT("0 이상 1 미만이면 동작을 해당 비율에 고정한다. -1로 재생을 재개한다."));
 	static TAutoConsoleVariable<int32> LogPlayback(TEXT("ac.Mass.Anim.Log"), 0,
@@ -56,40 +58,75 @@ namespace AC::Mass::Animation
 		return State.FilteredSpeed >= Threshold ? EACMassMotion::Walk : EACMassMotion::Idle;
 	}
 
-	static void UpdateMotion(FACMassAnimationFragment& State, const FACMassAnimationParameters& Params,
-		const FACMassAnimationRequestFragment& Request, const double Clock, const uint32 Seed,
-		const EACMassMotion Mode, const float PreviewPhase)
+	// 청크당 한 번만 기본 동작 키를 실제 베이크 인덱스로 변환
+	struct FPlaybackSlots
 	{
-		const double AttackStartSeconds = Request.AttackStartSeconds;
-		const float Rate = FMath::Clamp(Params.PlayRate, 0.05f, 5.f);
-		const double AttackTime = (Clock - AttackStartSeconds) * Rate;
-		// 서버 공격 시작 시각을 기준으로 늦게 수신한 동작은 중간부터 재생하고 만료된 요청은 제외
-		if (AttackStartSeconds > 0.f && AttackTime >= -UE_KINDA_SMALL_NUMBER && Params.DurationSeconds.W > 0. && AttackTime < Params.DurationSeconds.W)
+		int32 Idle;
+		int32 Walk;
+		int32 Jog;
+		int32 Attack;
+		int32 Named;
+
+		explicit FPlaybackSlots(const FACMassAnimationParameters& Params)
 		{
-			State.Clip = EACMassMotion::Attack;
-			State.Phase = FMath::Clamp(float(AttackTime / Params.DurationSeconds.W), 0.f, 0.99999994f);
-			return;
+			Idle = FMath::Max(0, Params.FindClip(TEXT("Idle")));
+			Walk = Params.FindClip(TEXT("Walk"));
+			Jog = Params.FindClip(TEXT("Jog"));
+			Attack = Params.FindClip(TEXT("Attack"));
+			Named = Params.FindClip(Params.PreviewKey);
+			if (Walk == INDEX_NONE) { Walk = Jog != INDEX_NONE ? Jog : Idle; }
+			if (Jog == INDEX_NONE) { Jog = Walk; }
 		}
 
-		switch (Mode)
+		int32 Resolve(const EACMassMotion Mode) const
 		{
-		case EACMassMotion::BySpeed:
-			State.Clip = Request.Locomotion <= EACMassMotion::Jog ? Request.Locomotion : EACMassMotion::Idle;
-			break;
-		case EACMassMotion::Showcase:
-			State.Clip = static_cast<EACMassMotion>(Seed % 4u);
-			break;
-		default:
-			State.Clip = Mode <= EACMassMotion::Attack ? Mode : EACMassMotion::Idle;
-			break;
+			switch (Mode)
+			{
+			case EACMassMotion::Walk: return Walk;
+			case EACMassMotion::Jog: return Jog;
+			case EACMassMotion::Attack: return Attack != INDEX_NONE ? Attack : Idle;
+			case EACMassMotion::Named: return Named != INDEX_NONE ? Named : Idle;
+			default: return Idle;
+			}
 		}
-		const int32 Index = int32(State.Clip);
-		const double Duration = FMath::Max(Params.DurationSeconds[Index], 0.001);
-		// 접속 시점이나 LOD가 바뀌어도 유지되는 서버 시각과 개체별 재생 오프셋
-		const double Offset = double(Seed * 2654435761u) / 4294967296.;
-		const double Cycles = Clock * Rate / Duration + Offset;
+	};
+
+	static void UpdateMotion(FACMassAnimationFragment& State, const FACMassAnimationParameters& Params,
+		const FPlaybackSlots& Slots, const FACMassAnimationRequestFragment& Request, const double Clock,
+		const uint32 Seed, const EACMassMotion Mode, const float PreviewPhase, const int32 PreviewIndex)
+	{
+		const float Rate = FMath::Clamp(Params.PlayRate, 0.05f, 5.f);
+		const int32 Count = Params.NumClips();
+		constexpr float LastPhase = 0.99999994f;
+		// 중도 접속 시 서버 경과 시간으로 복원. 만료된 일회성 동작은 이동 상태로 복귀
+		if (Request.ActionStartSeconds > 0.f)
+		{
+			const int32 Action = Request.ActionClip == FACMassAnimationRequestFragment::DefaultAttack
+				? Slots.Attack : int32(Request.ActionClip);
+			const double Duration = Params.GetDuration(Action);
+			const double Elapsed = Clock - Request.ActionStartSeconds;
+			if (Duration > 0. && Elapsed >= -UE_KINDA_SMALL_NUMBER)
+			{
+				const EACMassClipEnd End = Params.GetEnd(Action);
+				const double T = FMath::Max(0., Elapsed) * Rate / Duration;
+				if (End != EACMassClipEnd::Once || T < 1.)
+				{
+					State.Clip = static_cast<uint8>(Action);
+					State.Phase = FMath::Min(float(End == EACMassClipEnd::Loop ? T - FMath::FloorToDouble(T) : T), LastPhase);
+					return;
+				}
+			}
+		}
+
+		const EACMassMotion Selected = Mode == EACMassMotion::BySpeed ? Request.Locomotion : Mode;
+		const int32 Index = PreviewIndex >= 0 && PreviewIndex < Count ? PreviewIndex :
+			(Mode == EACMassMotion::Showcase ? int32(Seed % uint32(Count)) : Slots.Resolve(Selected));
+		State.Clip = static_cast<uint8>(Index);
+		// LOD 전환과 늦은 접속에도 같은 위상을 복원하는 서버 시각과 개체별 오프셋
+		const double Duration = FMath::Max(Params.GetDuration(Index), 0.001);
+		const double Cycles = Clock * Rate / Duration + double(Seed * 2654435761u) / 4294967296.;
 		State.Phase = (PreviewPhase >= 0.f && PreviewPhase < 1.f) ? PreviewPhase :
-			FMath::Min(float(Cycles - FMath::FloorToDouble(Cycles)), 0.99999994f);
+			FMath::Min(float(Cycles - FMath::FloorToDouble(Cycles)), LastPhase);
 	}
 
 	static int32 Submit(FMassEntityManager& Manager, FMassLODSignificanceRange& Range, TArray<float>& Buffer)
@@ -196,11 +233,13 @@ void UACMassAnimationProcessor::Execute(FMassEntityManager& EntityManager, FMass
 	// 클라이언트는 보정된 서버 시각을 사용하고 GameState 초기화 전에는 월드 시각으로 대체
 	const double Clock = GameState ? GameState->GetServerWorldTimeSeconds() : World->GetTimeSeconds();
 	float Phase = -1.f;
+	int32 ForcedClip = INDEX_NONE;
 #if !UE_BUILD_SHIPPING
 	Phase = FixedPhase.GetValueOnGameThread();
 	const int32 Override = ModeOverride.GetValueOnGameThread();
 	const bool bLog = LogPlayback.GetValueOnGameThread() != 0 && World->GetTimeSeconds() >= NextLogSeconds;
-	int32 Counts[4] = {};
+	ForcedClip = PreviewClip.GetValueOnGameThread();
+	TMap<FName, int32> Counts;
 #endif
 	// 이번 프레임에 사용된 표시 설정을 수집하고 월드와 설정 핸들 조합별로 한 번만 처리
 	using FDescriptor = TPair<UMassRepresentationSubsystem*, int32>;
@@ -213,6 +252,7 @@ void UACMassAnimationProcessor::Execute(FMassEntityManager& EntityManager, FMass
 			return;
 		}
 		const FACMassAnimationParameters& Params = Chunk.GetConstSharedFragment<FACMassAnimationParameters>();
+		const FPlaybackSlots Slots(Params);
 		EACMassMotion Mode = Params.Mode;
 #if !UE_BUILD_SHIPPING
 		if (Override >= 0 && Override <= int32(EACMassMotion::Showcase))
@@ -229,7 +269,7 @@ void UACMassAnimationProcessor::Execute(FMassEntityManager& EntityManager, FMass
 			// 복제 월드끼리 같은 재생 오프셋을 얻기 위해 NetworkID 우선 사용
 			const uint32 Seed = !IDs.IsEmpty() && IDs[It].NetID.IsValid()
 				? IDs[It].NetID.GetValue() : uint32(Chunk.GetEntity(It).Index);
-			UpdateMotion(States[It], Params, Requests[It], Clock, Seed, Mode, Phase);
+			UpdateMotion(States[It], Params, Slots, Requests[It], Clock, Seed, Mode, Phase, ForcedClip);
 			const auto Handle = Reps[It].StaticMeshDescHandle;
 			if (Handle.IsValid())
 			{
@@ -238,7 +278,7 @@ void UACMassAnimationProcessor::Execute(FMassEntityManager& EntityManager, FMass
 #if !UE_BUILD_SHIPPING
 			if (bLog)
 			{
-				++Counts[int32(States[It].Clip)];
+				++Counts.FindOrAdd(Params.GetKey(States[It].Clip));
 			}
 #endif
 		}
@@ -265,8 +305,14 @@ void UACMassAnimationProcessor::Execute(FMassEntityManager& EntityManager, FMass
 	if (bLog)
 	{
 		NextLogSeconds = World->GetTimeSeconds() + 1.;
-		UE_LOG(LogACMass, Display, TEXT("%s Event=Animation Idle=%d Walk=%d Jog=%d Attack=%d Submitted=%d Clock=%.3f"),
-			*AC::Mass::Debug::WorldLabel(World), Counts[0], Counts[1], Counts[2], Counts[3], Submitted, Clock);
+		FString Distribution;
+		Counts.KeySort(FNameLexicalLess{});
+		for (const auto& Entry : Counts)
+		{
+			Distribution.Appendf(TEXT(" %s=%d"), *Entry.Key.ToString(), Entry.Value);
+		}
+		UE_LOG(LogACMass, Display, TEXT("%s Event=Animation%s Submitted=%d Clock=%.3f"),
+			*AC::Mass::Debug::WorldLabel(World), *Distribution, Submitted, Clock);
 	}
 #endif
 }

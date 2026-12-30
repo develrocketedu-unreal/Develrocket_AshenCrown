@@ -1,5 +1,7 @@
 #include "ACMassClientBubble.h"
 
+#include "ACMassReplicationSubsystem.h"
+#include "ACMassSignals.h"
 #include "Net/UnrealNetwork.h"
 #include "Project_AshenCrown/Mass/Animation/ACMassAnimationTrait.h"
 #include "Engine/World.h"
@@ -22,19 +24,17 @@ uint32 FACMassClientBubbleSerializer::MembershipSignature() const
 
 bool FACMassClientBubbleSerializer::NetDeltaSerialize(FNetDeltaSerializeInfo& Params)
 {
-#if !UE_BUILD_SHIPPING
 	const int64 StartBits = Params.Writer ? Params.Writer->GetNumBits() : 0;
-#endif
 	const bool bWroteDelta = FFastArraySerializer::FastArrayDeltaSerialize<FACMassAgentItem, FACMassClientBubbleSerializer>(
 		Agents, Params, *this);
 	// 쓰기 성공 시에만 다음 갱신을 위한 전송 한도 복구
 	if (bWroteDelta && Params.Writer && !Params.Writer->IsError())
 	{
+		const int64 DeltaBits = Params.Writer->GetNumBits() - StartBits;
 #if UE_REPLICATION_COMPILE_SERVER_CODE
-		Handler.Budget.OnDeltaWritten();
+		Handler.Budget.OnDeltaWritten(static_cast<int32>((DeltaBits + 7) / 8));
 #endif
 #if !UE_BUILD_SHIPPING
-		const int64 DeltaBits = Params.Writer->GetNumBits() - StartBits;
 		WrittenBits += DeltaBits;
 		PeakDeltaBits = FMath::Max(PeakDeltaBits, DeltaBits);
 		++WrittenDeltas;
@@ -68,6 +68,13 @@ void FACMassClientBubbleHandler::PreReplicatedRemove(TArrayView<int32> RemovedIn
 {
 	// 엔진의 배열 재배치 전에 삭제 대상 ID 기록
 	TraceReceived(TEXT("ClientRemove"), RemovedIndices);
+	if (UACMassSignals* Signals = GetWorld()->GetSubsystem<UACMassSignals>(); Signals && AC::Mass::Debug::IsAuditEnabled())
+	{
+		for (const int32 Index : RemovedIndices)
+		{
+			Signals->TrackAgent((*Agents)[Index].Agent.GetNetID().GetValue(), false);
+		}
+	}
 	TClientBubbleHandlerBase<FACMassAgentItem>::PreReplicatedRemove(RemovedIndices, FinalSize);
 }
 #endif
@@ -79,7 +86,8 @@ static void ApplyAnimationRequest(const FMassEntityView& Entity, const FACMassRe
 	{
 		Request->Locomotion = Agent.Locomotion <= uint8(EACMassMotion::Jog)
 			? static_cast<EACMassMotion>(Agent.Locomotion) : EACMassMotion::Idle;
-		Request->AttackStartSeconds = Agent.AttackStartSeconds;
+		Request->ActionClip = Agent.ActionClip;
+		Request->ActionStartSeconds = Agent.ActionStartSeconds;
 	}
 }
 
@@ -102,9 +110,18 @@ void FACMassClientBubbleHandler::PostReplicatedAdd(TArrayView<int32> AddedIndice
 			Transforms.SetSpawnedEntityData(Index, Agent.GetPositionYaw());
 			ApplyAnimationRequest(Entity, Agent);
 		},
-		&ApplyChange);
+		[this](const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent) { ApplyChange(Entity, Agent, true); });
 	// 생성 쿼리 종료 직후 청크에서 빌린 Fragment 뷰 해제
 	Transforms.ClearFragmentViewsForSpawnQuery();
+#if !UE_BUILD_SHIPPING
+	if (UACMassSignals* Signals = GetWorld()->GetSubsystem<UACMassSignals>(); Signals && AC::Mass::Debug::IsAuditEnabled())
+	{
+		for (const int32 Index : AddedIndices)
+		{
+			Signals->TrackAgent((*Agents)[Index].Agent.GetNetID().GetValue(), true);
+		}
+	}
+#endif
 }
 
 void FACMassClientBubbleHandler::PostReplicatedChange(TArrayView<int32> ChangedIndices, int32 FinalSize)
@@ -113,13 +130,24 @@ void FACMassClientBubbleHandler::PostReplicatedChange(TArrayView<int32> ChangedI
 #if !UE_BUILD_SHIPPING
 	TraceReceived(TEXT("ClientChange"), ChangedIndices);
 #endif
-	PostReplicatedChangeHelper(ChangedIndices, &ApplyChange);
+	PostReplicatedChangeHelper(ChangedIndices,
+		[this](const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent) { ApplyChange(Entity, Agent, false); });
 }
 
-void FACMassClientBubbleHandler::ApplyChange(const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent)
+void FACMassClientBubbleHandler::ApplyChange(const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent, bool bReset)
 {
-	// 수신한 위치와 Yaw를 즉시 적용하는 단일 갱신 지점
-	FTransformHandler::SetModifiedEntityData(Entity, Agent.GetPositionYaw());
+	UWorld* World = GetWorld();
+	auto* System = World && World->GetNetMode() == NM_Client ? World->GetSubsystem<UACMassReplicationSubsystem>() : nullptr;
+	if (System)
+	{
+		const auto& Pose = Agent.GetPositionYaw();
+		System->ReceivePose(Entity.GetEntity(), Entity.GetFragmentData<FTransformFragment>().GetMutableTransform(),
+			Pose.GetPosition(), Pose.GetYaw(), bReset);
+	}
+	else
+	{
+		FTransformHandler::SetModifiedEntityData(Entity, Agent.GetPositionYaw());
+	}
 	ApplyAnimationRequest(Entity, Agent);
 }
 #endif
@@ -143,6 +171,11 @@ void AACMassClientBubbleInfo::PostInitProperties()
 	Limits.CombatRadiusCm = FMath::Max(0.f, CombatRadiusCm);
 	Limits.RetentionCm = FMath::Max(0.f, RetentionDistanceCm);
 	Limits.CombatLeadCm = FMath::Max(0.f, CombatLeadCm);
+	Limits.CombatReserve = FMath::Clamp(CombatReserveSlots, 0, FMath::Max(0, Limits.Capacity - 2));
+	Limits.SwapBatch = FMath::Clamp(MaxSwapsPerUpdate, 1, FMath::Max(1, Limits.Capacity - Limits.CombatReserve - 1));
+	Limits.RetentionSeconds = FMath::Clamp(RetentionSeconds, 0.f, 2.f);
+	Limits.BurstAdds = FMath::Clamp(MaxBurstAddsPerUpdate, Limits.AddsPerUpdate, FMath::Min(Limits.Capacity, FMath::Max(192, Limits.AddsPerUpdate)));
+	Limits.DeltaBudgetBytes = FMath::Clamp(DeltaBudgetBytes, 0, 65536);
 }
 
 void AACMassClientBubbleInfo::PreReplication(IRepChangedPropertyTracker& ChangedPropertyTracker)
@@ -153,7 +186,11 @@ void AACMassClientBubbleInfo::PreReplication(IRepChangedPropertyTracker& Changed
 #if !UE_BUILD_SHIPPING
 	const int32 PreviousOverflow = State.Handler.Budget.GetStats().PeakOverflow;
 #endif
-	State.Handler.PlanReplication(Limits);
+	RefreshDestination();
+	State.Handler.PlanReplication(Limits, GetWorld()->GetRealTimeSeconds());
+#if !UE_BUILD_SHIPPING
+	GatherAudit();
+#endif
 	if (State.Handler.Budget.HeldSlots() > 0)
 	{
 		// 삭제가 확인되지 않은 동안에만 누적 삭제 수와 최신 목록 대조 값 전송
@@ -174,6 +211,13 @@ void AACMassClientBubbleInfo::PostNetReceive()
 {
 	Super::PostNetReceive();
 #if UE_REPLICATION_COMPILE_CLIENT_CODE
+	if (GetNetMode() == NM_Client && !GetWorld()->IsPlayingReplay())
+	{
+		CheckDestinationReceipt();
+#if !UE_BUILD_SHIPPING
+		CheckAudit();
+#endif
+	}
 	// 배열과 삭제 정보의 수신 순서가 달라도 목록이 일치한 뒤에만 서버에 확인 응답
 	const uint32 Through = static_cast<uint32>(RemovalCheckpoint >> 32);
 	if (Through != LastConfirmed && GetNetMode() == NM_Client && HasLocalNetOwner()
@@ -196,5 +240,9 @@ void AACMassClientBubbleInfo::GetLifetimeReplicatedProps(TArray<FLifetimePropert
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AACMassClientBubbleInfo, State);
+	DOREPLIFETIME_CONDITION(AACMassClientBubbleInfo, Destination, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(AACMassClientBubbleInfo, AuditIDs, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(AACMassClientBubbleInfo, AuditTime, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(AACMassClientBubbleInfo, AuditTruncated, COND_OwnerOnly);
 	DOREPLIFETIME(AACMassClientBubbleInfo, RemovalCheckpoint);
 }
