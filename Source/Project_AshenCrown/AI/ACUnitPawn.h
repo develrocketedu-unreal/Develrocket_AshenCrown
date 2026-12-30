@@ -33,6 +33,8 @@ public:
 
     // 대상 Pawn과의 적대 관계 판정
     bool IsHostileTo(const APawn* Target) const;
+    // 현재 사거리와 벽 차단 여부를 함께 검사
+    bool CanMeleeHit(const APawn* Target) const;
     bool IsAlive() const { return bIsAlive; }
     float GetAttackRange() const { return AttackRange; }
     UBehaviorTree* GetBehaviorTree() const { return BehaviorTree.Get(); }

@@ -39,4 +39,7 @@ private:
 	// 이 컨트롤러가 도달해야 할 칸 중심과 유효 여부
 	FVector FlowPoint = FVector::ZeroVector;
 	bool bHasFlowPoint = false;
+	
+	// 현재 경유점을 선택한 필드 버전
+	uint32 SeenRevision = 0;
 };

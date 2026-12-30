@@ -1,6 +1,8 @@
 ﻿#include "ACUnitPawn.h"
 
 #include "ACUnitController.h"
+#include "CollisionQueryParams.h"
+#include "Engine/World.h"
 #include "Components/CapsuleComponent.h"
 #include "DrawDebugHelpers.h"
 #include "GameFramework/FloatingPawnMovement.h"
@@ -111,4 +113,39 @@ void AACUnitPawn::Tick(float DeltaSeconds)
         }
     }
 #endif
+}
+
+bool AACUnitPawn::CanMeleeHit(const APawn* Target) const
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(AC_AI_MeleeCheck);
+
+    // 평지에서 두 캡슐 중심 사이의 수평 거리 검사
+    if (!HasAuthority() || !IsAlive() || !IsHostileTo(Target))
+    {
+        return false;
+    }
+    const FVector From = GetActorLocation();
+    const FVector To = Target->GetActorLocation();
+    if (FVector::DistSquared2D(From, To) > FMath::Square(AttackRange))
+    {
+        return false;
+    }
+
+    // 양쪽 캡슐을 제외하고 그 사이의 차단물 검사
+    FCollisionQueryParams Params;
+    Params.AddIgnoredActor(this);
+    Params.AddIgnoredActor(Target);
+    const bool bBlocked = GetWorld()->LineTraceTestByChannel(From, To, ECC_Pawn, Params);
+
+#if ENABLE_DRAW_DEBUG
+    // 노랑은 사거리, 빨강은 차단, 초록은 타격 가능
+    if (bShowDebugShape && GetNetMode() != NM_DedicatedServer)
+    {
+        DrawDebugCircle(GetWorld(), From, AttackRange, 32, FColor::Yellow,
+            false, 0.55f, 0, 1.0f, FVector::ForwardVector, FVector::RightVector, false);
+        DrawDebugLine(GetWorld(), From, To, bBlocked ? FColor::Red : FColor::Green,
+            false, 0.55f, 0, 4.0f);
+    }
+#endif
+    return !bBlocked;
 }

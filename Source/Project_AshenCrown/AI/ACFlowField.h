@@ -11,6 +11,12 @@ class PROJECT_ASHENCROWN_API AACFlowField : public AActor
 
 public:
 	AACFlowField();
+	
+	// 목표가 다른 칸으로 옮겨졌을 때만 필드 갱신
+	virtual void Tick(float DeltaSeconds) override;
+
+	// 병사가 마지막으로 읽은 경로와 비교할 버전
+	uint32 GetRevision() const { return Revision; }
 
 	// 한 칸의 가로·세로 길이(cm)
 	static constexpr int32 CellSize = 100;
@@ -38,6 +44,13 @@ private:
 	// 빌드 시 고정한 격자 최소 모서리와 준비 상태
 	FVector Origin = FVector::ZeroVector;
 	bool bReady = false;
+	
+	// 직전 계산에 사용한 목표 칸과 계산 횟수
+	int32 BuiltGoal = INDEX_NONE;
+	uint32 Revision = 0;
+
+	// 목표가 없거나 격자 밖이면 INDEX_NONE
+	int32 ReadGoalCell() const;
 
 	// 정적 지형의 통과 여부(0 차단, 1 통과)
 	TArray<uint8> Cost;
@@ -54,7 +67,7 @@ private:
 	int32 WorldToIndex(const FVector& Location) const;
 	FVector Center(int32 I) const;
 
-	// 정적 장애물 기준으로 서버에서 한 번 생성
+	// 정적 장애물 기준으로 시작 시점과 목표 칸 변경 시 서버에서 재계산
 	void Build();
 	void DrawField() const;
 };
