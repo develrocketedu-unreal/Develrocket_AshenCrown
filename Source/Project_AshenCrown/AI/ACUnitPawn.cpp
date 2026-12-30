@@ -10,6 +10,11 @@
 #include "Kismet/GameplayStatics.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
+// 공용 소스가 합쳐지기 전에도 개인 PIE 시험 허용
+#if __has_include("Mass/Stats/ACMassStatTrait.h")
+#include "Mass/Stats/ACMassStatTrait.h"
+#endif
+
 AACUnitPawn::AACUnitPawn()
 {
     // 벽 충돌 판정을 위한 루트 캡슐 설정
@@ -44,6 +49,78 @@ FVector AACUnitPawn::GetNavAgentLocation() const
     // 캡슐 하단을 NavMesh 경로 탐색의 기준점으로 사용
     return Capsule ? GetActorLocation() - FVector::UpVector * Capsule->GetScaledCapsuleHalfHeight()
                    : GetActorLocation();
+}
+
+bool AACUnitPawn::LoadUnitStats()
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(AC_AI_LoadStats);
+
+#if WITH_EDITOR
+    // 두 칸 모두 비어 있는 PIE만 예제 값 허용
+    if (GetWorld()->WorldType == EWorldType::PIE &&
+        !StatRow.DataTable && StatRow.RowName.IsNone())
+    {
+        UE_LOG(LogTemp, Display, TEXT("[AC Stats] %s Source=Preview"), *GetActorNameOrLabel());
+        return true;
+    }
+#endif
+
+#if __has_include("Mass/Stats/ACMassStatTrait.h")
+    // 구조체와 행 이름을 검사한 뒤 공용 검증 규칙 재사용
+    const UDataTable* Table = StatRow.DataTable;
+    if (!Table || Table->GetRowStruct() != FACMassStatRow::StaticStruct())
+    {
+        return false;
+    }
+    const FACMassStatRow* Row = Table->FindRow<FACMassStatRow>(
+        StatRow.RowName, TEXT("ACUnitPawn"), false);
+    if (!Row || Row->GetInvalidField())
+    {
+        return false;
+    }
+
+    // 시작 시 한 번 복사하고 전투 중에는 테이블 재조회 생략
+    MaxHealth = Row->MaxHealth;
+    AttackPower = Row->AttackPower;
+    Defense = Row->Defense;
+    MoveSpeed = Row->MoveSpeed;
+    AttackSpeed = Row->AttackSpeed;
+    AttackRange = Row->AttackRange;
+    StatCollisionRadius = Row->CollisionRadius;
+    ExpReward = Row->ExpReward;
+    UE_LOG(LogTemp, Display, TEXT("[AC Stats] %s Source=Table %s/%s"),
+        *GetActorNameOrLabel(), *Table->GetName(), *StatRow.RowName.ToString());
+    return true;
+#else
+    // 행이 지정된 상태에서 공용 소스 누락 시 초기화 거부
+    return false;
+#endif
+}
+
+void AACUnitPawn::PostInitializeComponents()
+{
+    // 부모 함수 안에서 자동 빙의가 시작되므로 먼저 초기화
+    if (GetWorld() && GetWorld()->IsGameWorld() && HasAuthority() && GetNetMode() != NM_Client)
+    {
+        if (LoadUnitStats())
+        {
+            CurrentHealth = MaxHealth;
+            UE_LOG(LogTemp, Display,
+                TEXT("[AC Stats] %s HP=%.2f ATK=%.2f DEF=%.2f Speed=%.1f Rate=%.2f Range=%.1f Radius=%.1f XP=%d"),
+                *GetActorNameOrLabel(), CurrentHealth, AttackPower, Defense, MoveSpeed,
+                AttackSpeed, AttackRange, StatCollisionRadius, ExpReward);
+        }
+        else
+        {
+            // 잘못된 설정을 사망이나 처치로 집계하지 않음
+            UE_LOG(LogTemp, Error, TEXT("[AC Stats] Invalid Stat Row on %s"), *GetActorNameOrLabel());
+            bIsAlive = false;
+            AutoPossessAI = EAutoPossessAI::Disabled;
+            SetActorEnableCollision(false);
+            SetActorHiddenInGame(true);
+        }
+    }
+    Super::PostInitializeComponents();
 }
 
 void AACUnitPawn::BeginPlay()
