@@ -33,9 +33,18 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AC|Input")
 	TObjectPtr<UInputAction> MouseLookAction;
 
+	// 일반 점프는 캐릭터 이동 컴포넌트의 점프 입력 사용
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AC|Input")
+	TObjectPtr<UInputAction> JumpAction;
+
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
+	virtual bool CanJumpInternal_Implementation() const override;
+
 private:
+	// 직접 이동과 점프에 공통으로 적용할 상태 제한
+	bool IsLocomotionInputBlocked() const;
+
 	// 카메라 기준 이동 및 마우스 시점 회전
 	void Move(const FInputActionValue& Value);
 	void MouseLook(const FInputActionValue& Value);
