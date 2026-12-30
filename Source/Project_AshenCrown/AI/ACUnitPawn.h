@@ -25,6 +25,9 @@ class PROJECT_ASHENCROWN_API AACUnitPawn : public APawn
 
 public:
     AACUnitPawn();
+    
+    // 발사 시점의 유닛 진영
+    EACUnitFaction GetUnitFaction() const { return Faction; }
 
     // AI 경로 추적에 사용할 이동 컴포넌트 반환
     virtual UPawnMovementComponent* GetMovementComponent() const override;
