@@ -106,13 +106,17 @@ void AACUnitController::UpdateTarget()
         return;
     }
 
-    APawn* CurrentTarget = Cast<APawn>(
-        BlackboardComp->GetValueAsObject(ACUnitBlackboard::TargetActor));
+    APawn* CurrentTarget = Cast<APawn>(BlackboardComp->GetValueAsObject(ACUnitBlackboard::TargetActor));
 
-    // 사거리와 벽 차단 여부 점검
+    // 현재 타겟을 유지하며 시험 타격 중복 예약 방지
     if (Unit->IsHostileTo(CurrentTarget))
     {
-        Unit->CanMeleeHit(CurrentTarget);
+        AACUnitPawn* Victim = Cast<AACUnitPawn>(CurrentTarget);
+        if (Unit->CanMeleeHit(CurrentTarget) && Unit->IsTestMeleeEnabled() && Victim && !GetWorldTimerManager().IsTimerActive(HitTimer))
+        {
+            PendingVictim = Victim;
+            GetWorldTimerManager().SetTimer(HitTimer, this, &AACUnitController::ResolveTestHit, 0.25f, false);
+        }
         return;
     }
 
@@ -126,8 +130,7 @@ void AACUnitController::UpdateTarget()
         BlackboardComp->SetValueAsObject(ACUnitBlackboard::TargetActor, NewTarget);
 
         // 새 타겟 선택 시에만 확인용 로그 출력
-        UE_LOG(LogTemp, Display, TEXT("[AC AI] %s -> %s"),
-            *GetNameSafe(Unit), *GetNameSafe(NewTarget));
+        UE_LOG(LogTemp, Display, TEXT("[AC AI] %s -> %s"), *GetNameSafe(Unit), *GetNameSafe(NewTarget));
     }
 }
 
@@ -164,6 +167,10 @@ APawn* AACUnitController::FindNearestTarget(const AACUnitPawn* Unit) const
 
 void AACUnitController::OnUnPossess()
 {
+    // 제어를 잃은 유닛의 예약 타격 취소
+    GetWorldTimerManager().ClearTimer(HitTimer);
+    PendingVictim.Reset();
+    
     // 이전 필드와의 실행 순서 연결 해제
     if (const AACUnitPawn* Unit = Cast<AACUnitPawn>(GetPawn()))
     {
@@ -268,4 +275,31 @@ void AACUnitController::Tick(float DeltaSeconds)
     SetControlRotation(Input.Rotation());
     Unit->FaceRotation(GetControlRotation(), DeltaSeconds);
     Unit->AddMovementInput(Input, Scale);
+}
+
+void AACUnitController::ResolveTestHit()
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(AC_AI_ResolveTestHit);
+
+    // 예약 시점의 상대와 실제 타격 시점의 상대 대조
+    AACUnitPawn* Unit = Cast<AACUnitPawn>(GetPawn());
+    AACUnitPawn* Victim = PendingVictim.Get();
+    PendingVictim.Reset();
+    UBlackboardComponent* Board = GetBlackboardComponent();
+    if (!HasAuthority() || !IsValid(Unit) || !Unit->IsTestMeleeEnabled()
+        || !IsValid(Victim) || !Board
+        || Board->GetValueAsObject(ACUnitBlackboard::TargetActor) != Victim)
+    {
+        return;
+    }
+
+    // 공격 준비 중 사망·이탈·벽 차단 시 타격 무효
+    if (Unit->CanMeleeHit(Victim))
+    {
+        Victim->TakeTestHit();
+        if (IsValid(Victim) && !Victim->IsAlive())
+        {
+            UpdateTarget();
+        }
+    }
 }

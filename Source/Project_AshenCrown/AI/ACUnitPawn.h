@@ -35,6 +35,16 @@ public:
     bool IsHostileTo(const APawn* Target) const;
     // 현재 사거리와 벽 차단 여부를 함께 검사
     bool CanMeleeHit(const APawn* Target) const;
+    
+    // 근접 전투 테스트용 코드 (GAS 연동 전 임시 구현) ----------------------
+    
+    // 레벨에서 선택한 공격자만 시험 타격 허용
+    bool IsTestMeleeEnabled() const { return bTestMelee; }
+    // 서버에서 한 번의 시험 피격 처리
+    void TakeTestHit();
+    
+    // ------------------------------------------------------------------
+    
     bool IsAlive() const { return bIsAlive; }
     float GetAttackRange() const { return AttackRange; }
     UBehaviorTree* GetBehaviorTree() const { return BehaviorTree.Get(); }
@@ -93,4 +103,15 @@ protected:
     // 레벨에 배치한 공유 방향장
     UPROPERTY(EditInstanceOnly, Category = "AC|Flow")
     TObjectPtr<AACFlowField> FlowField;
+    
+    // 근접 전투 테스트용 코드 (GAS 연동 전 임시 구현) ----------------------
+    
+    // 테스트용 공격 허용 여부와 남은 피격 횟수
+    UPROPERTY(EditInstanceOnly, Category = "AC|Debug")
+    bool bTestMelee = false;
+
+    int32 HitsLeft = 2;
+    
+    // ------------------------------------------------------------------
+
 };
