@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
 #include "ACFlowField.h"
+#include "Engine/DataTable.h"
 #include "ACUnitPawn.generated.h"
 
 class UBehaviorTree;
@@ -61,6 +62,10 @@ public:
     virtual void Tick(float DeltaSeconds) override;
 
 protected:
+    // AI가 사거리를 읽기 전 스탯 초기화
+    virtual void PostInitializeComponents() override;
+    bool LoadUnitStats();
+    
     virtual void BeginPlay() override;
 
     // 유닛의 충돌 범위를 결정하는 루트 캡슐
@@ -79,13 +84,33 @@ protected:
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "AC|Unit")
     bool bIsAlive = true;
 
-    // 이동 컴포넌트에 적용할 최대 속도(cm/s)
-    UPROPERTY(EditDefaultsOnly, Category = "AC|Unit", meta = (ClampMin = "0.0"))
-    float MoveSpeed = 350.0f;
+    // // 이동 컴포넌트에 적용할 최대 속도(cm/s)
+    // UPROPERTY(EditDefaultsOnly, Category = "AC|Unit", meta = (ClampMin = "0.0"))
+    // float MoveSpeed = 350.0f;
+    //
+    // // 타겟 추적을 멈추는 거리(cm)
+    // UPROPERTY(EditDefaultsOnly, Category = "AC|Unit", meta = (ClampMin = "0.0"))
+    // float AttackRange = 150.0f;
+    
+    // Mass와 같은 행을 선택하고 원본은 읽기만 함
+    UPROPERTY(EditDefaultsOnly, Category = "AC|Stats", meta = (RowType = "/Script/Project_AshenCrown.ACMassStatRow"))
+    FDataTableRowHandle StatRow;
 
-    // 타겟 추적을 멈추는 거리(cm)
-    UPROPERTY(EditDefaultsOnly, Category = "AC|Unit", meta = (ClampMin = "0.0"))
-    float AttackRange = 150.0f;
+    // 권한 월드에서 각 병사가 따로 갖는 현재 체력
+    UPROPERTY(VisibleInstanceOnly, Transient, Category = "AC|Stats")
+    float CurrentHealth = 0.f;
+
+    // 행 미지정 PIE에서만 그대로 쓰는 Manny 예제 값
+    float MaxHealth = 100.f;
+    float AttackPower = 10.f;
+    float Defense = 0.f;
+    float MoveSpeed = 350.f;
+    float AttackSpeed = 1.f;
+    float AttackRange = 150.f;
+
+    // 후속 처치 보상과 충돌 반경 비교용
+    int32 ExpReward = 0;
+    float StatCollisionRadius = 40.f;
 
     // AIController가 이 Pawn을 제어할 때 실행할 행동 트리
     UPROPERTY(EditDefaultsOnly, Category = "AC|AI")
