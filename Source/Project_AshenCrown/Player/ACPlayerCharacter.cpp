@@ -9,6 +9,7 @@
 #include "InputAction.h"
 #include "InputActionValue.h"
 #include "Math/RotationMatrix.h"
+#include "Player/Movement/ACPlayerMovementComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogACPlayerCharacter, Log, All);
@@ -18,7 +19,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogACPlayerCharacter, Log, All);
 AACPlayerCharacter::AACPlayerCharacter(
     const FObjectInitializer& ObjectInitializer
 )
-    : Super(ObjectInitializer)
+    : Super(ObjectInitializer.SetDefaultSubobjectClass<UACPlayerMovementComponent>(ACharacter::CharacterMovementComponentName))
 {
     // 자유 시점에서 캐릭터는 이동 방향으로 회전
     bUseControllerRotationPitch = false;
@@ -28,7 +29,9 @@ AACPlayerCharacter::AACPlayerCharacter(
     UCharacterMovementComponent* Movement = GetCharacterMovement();
     Movement->bOrientRotationToMovement = true;
     Movement->RotationRate = FRotator(0.0f, 540.0f, 0.0f);
-    Movement->MaxWalkSpeed = 400.0f;
+    Movement->MaxWalkSpeed = 166.0f;
+    Movement->JumpZVelocity = 420.0f;
+    Movement->AirControl = 0.35f;
 
     // 주변 전황을 확인할 수 있도록 캐릭터 위쪽에 카메라 회전 중심 배치
     CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
@@ -80,6 +83,36 @@ void AACPlayerCharacter::SetupPlayerInputComponent(
 
     Input->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AACPlayerCharacter::Move);
     Input->BindAction(MouseLookAction, ETriggerEvent::Triggered, this, &AACPlayerCharacter::MouseLook);
+
+    // 점프 설정에 문제가 있어도 이동과 시점 입력은 유지
+    if (!IsValid(JumpAction) || JumpAction->ValueType != EInputActionValueType::Boolean)
+    {
+        UE_LOG(LogACPlayerCharacter, Error, TEXT("%s requires a Boolean JumpAction."), *GetName());
+        return;
+    }
+
+    Input->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
+    Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
+    Input->BindAction(JumpAction, ETriggerEvent::Canceled, this, &ACharacter::StopJumping);
+}
+
+
+// 다운, 사망 및 슬라이딩 중 직접 조작 제한
+bool AACPlayerCharacter::IsLocomotionInputBlocked() const
+{
+    const UACAbilitySystemComponent* ASC = GetACAbilitySystemComponent();
+
+    return IsValid(ASC) &&
+        (ASC->HasMatchingGameplayTag(ACGameplayTags::State_Downed) ||
+         ASC->HasMatchingGameplayTag(ACGameplayTags::State_Dead) ||
+         ASC->HasMatchingGameplayTag(ACGameplayTags::State_Sliding));
+}
+
+
+// 기본 점프 횟수와 이동 모드 검사에 플레이어 상태 조건 추가
+bool AACPlayerCharacter::CanJumpInternal_Implementation() const
+{
+    return !IsLocomotionInputBlocked() && Super::CanJumpInternal_Implementation();
 }
 
 
@@ -88,11 +121,8 @@ void AACPlayerCharacter::Move(const FInputActionValue& Value)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.Player.Input.Move");
 
-    // 다운·사망 태그가 있을 때 시점 조작을 유지하고 이동 입력만 차단
-    const UACAbilitySystemComponent* ASC = GetACAbilitySystemComponent();
-
-    if (ASC && (ASC->HasMatchingGameplayTag(ACGameplayTags::State_Downed) ||
-                ASC->HasMatchingGameplayTag(ACGameplayTags::State_Dead)))
+    // 이동이 제한된 상태에서도 카메라 회전은 허용
+    if (IsLocomotionInputBlocked())
     {
         return;
     }
