@@ -107,7 +107,7 @@ namespace AC::Mass::Animation
 			const double Elapsed = Clock - Request.ActionStartSeconds;
 			if (Duration > 0. && Elapsed >= -UE_KINDA_SMALL_NUMBER)
 			{
-				const EACMassClipEnd End = Params.GetEnd(Action);
+				const EACMassClipEnd End = Request.bDead ? EACMassClipEnd::Hold : Params.GetEnd(Action);
 				const double T = FMath::Max(0., Elapsed) * Rate / Duration;
 				if (End != EACMassClipEnd::Once || T < 1.)
 				{
@@ -118,6 +118,13 @@ namespace AC::Mass::Animation
 			}
 		}
 
+		// 사망 클립이 없거나 서버 시계가 아직 맞지 않아도 공격·이동 동작으로 돌아가지 않는다.
+		if (Request.bDead)
+		{
+			State.Clip = uint8(Slots.Idle);
+			State.Phase = 0.f;
+			return;
+		}
 		const EACMassMotion Selected = Mode == EACMassMotion::BySpeed ? Request.Locomotion : Mode;
 		const int32 Index = PreviewIndex >= 0 && PreviewIndex < Count ? PreviewIndex :
 			(Mode == EACMassMotion::Showcase ? int32(Seed % uint32(Count)) : Slots.Resolve(Selected));
@@ -193,6 +200,11 @@ void UACMassLocomotionProcessor::Execute(FMassEntityManager& EntityManager, FMas
 		for (auto It = Chunk.CreateEntityIterator(); It; ++It)
 		{
 			auto& Motion = Requests[It].Locomotion;
+			if (Requests[It].bDead)
+			{
+				Motion = EACMassMotion::Idle;
+				continue;
+			}
 			Motion = AC::Mass::Animation::SampleLocomotion(Samples[It], Params,
 				FVector2D(Transforms[It].GetTransform().GetLocation()), DeltaTime, SpeedAlpha, Motion);
 		}

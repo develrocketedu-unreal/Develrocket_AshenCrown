@@ -2,6 +2,7 @@
 
 #include "ACMassClientBubble.h"
 #include "Project_AshenCrown/Mass/Animation/ACMassAnimationTrait.h"
+#include "Project_AshenCrown/Mass/Stats/ACMassStatTrait.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "MassCommonFragments.h"
@@ -14,6 +15,7 @@ void UACMassReplicator::AddRequirements(FMassEntityQuery& EntityQuery)
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 	// 애니메이션 Trait이 없는 정적 개체도 같은 쿼리에서 복제하도록 선택 항목으로 등록
 	EntityQuery.AddRequirement<FACMassAnimationRequestFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+	EntityQuery.AddRequirement<FACMassCombatFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassReplicationViewerInfoFragment>(EMassFragmentAccess::ReadOnly);
 }
 
@@ -33,6 +35,16 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 	const TArrayView<FMassReplicatedAgentFragment> Agents = Context.GetMutableFragmentView<FMassReplicatedAgentFragment>();
 
 	const auto Requests = Context.GetFragmentView<FACMassAnimationRequestFragment>();
+	const auto Combat = Context.GetFragmentView<FACMassCombatFragment>();
+	// 같은 체력 바이트로 반올림된 연속 피격도 시작 시각으로 구분
+	auto HasCombatChange = [&](int32 Index, FMassReplicatedAgentHandle Handle)
+	{
+		if (Combat.IsEmpty() || !Handle.IsValid()) return false;
+		const auto& Agent = Bubble.GetAgentChecked(Handle);
+		return Agent.HealthByte != Combat[Index].HealthByte ||
+			(!Requests.IsEmpty() && (Agent.ActionClip != Requests[Index].ActionClip ||
+				Agent.ActionStartSeconds != Requests[Index].ActionStartSeconds));
+	};
 	const auto NetIDs = Context.GetFragmentView<FMassNetworkIDFragment>();
 	const auto ViewerInfo = Context.GetFragmentView<FMassReplicationViewerInfoFragment>();
 	const auto LODs = Context.GetMutableFragmentView<FMassReplicationLODFragment>();
@@ -85,7 +97,8 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 		{
 			// 사전 동기화의 일반 후보는 출발지와의 거리 대신 도착지 중심부터 등록
 			const float RankSq = bDestination && !bCombat && !bImportant && !bAttacker ? DestinationSq : DistanceSq;
-			Budget.Observe(ID, RankSq, bCombat, bImportant, State.LastUpdateTime + Params.UpdateInterval[LOD], bDestination, bAttacker);
+			Budget.Observe(ID, RankSq, bCombat, bImportant, State.LastUpdateTime + Params.UpdateInterval[LOD],
+				bDestination, bAttacker, HasCombatChange(It, State.Handle));
 			if (Budget.IsSelected(ID))
 			{
 				continue;
@@ -119,6 +132,7 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 		Agent.Locomotion = Requests.IsEmpty() ? 0 : uint8(Requests[Index].Locomotion);
 		Agent.ActionClip = Requests.IsEmpty() ? MAX_uint8 : Requests[Index].ActionClip;
 		Agent.ActionStartSeconds = Requests.IsEmpty() ? 0.f : Requests[Index].ActionStartSeconds;
+		Agent.HealthByte = Combat.IsEmpty() ? MAX_uint8 : Combat[Index].HealthByte;
 		const FMassReplicatedAgentHandle NewHandle = Bubble.AddAgent(Chunk.GetEntity(Index), Agent);
 #if !UE_BUILD_SHIPPING
 		if (TraceID && Agent.GetNetID().GetValue() == TraceID)
@@ -134,7 +148,8 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 	{
 		// 가까운 플레이어와 먼 플레이어가 서로 다른 주기로 갱신되도록 연결별 검사 시각 사용
 		FMassReplicatedAgentData& State = Agents[Index].AgentData;
-		if (Now - State.LastUpdateTime >= Params.UpdateInterval[LOD] && Budget.TryCheckPose(NetIDs[Index].NetID.GetValue()))
+		if ((Now - State.LastUpdateTime >= Params.UpdateInterval[LOD] || HasCombatChange(Index, Handle))
+			&& Budget.TryCheckPose(NetIDs[Index].NetID.GetValue()))
 		{
 			State.LastUpdateTime = Now;
 			FACMassAgentItem& Item = Bubble.GetAgentItem(Handle);
@@ -144,8 +159,11 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 			const float Start = Requests.IsEmpty() ? 0.f : Requests[Index].ActionStartSeconds;
 			const uint8 Motion = Requests.IsEmpty() ? 0 : uint8(Requests[Index].Locomotion);
 			const uint8 Action = Requests.IsEmpty() ? MAX_uint8 : Requests[Index].ActionClip;
-			if (Item.Agent.ActionStartSeconds != Start || Item.Agent.Locomotion != Motion || Item.Agent.ActionClip != Action)
+			const uint8 HealthByte = Combat.IsEmpty() ? MAX_uint8 : Combat[Index].HealthByte;
+			if (Item.Agent.HealthByte != HealthByte || Item.Agent.ActionStartSeconds != Start ||
+				Item.Agent.Locomotion != Motion || Item.Agent.ActionClip != Action)
 			{
+				Item.Agent.HealthByte = HealthByte;
 				Item.Agent.Locomotion = Motion;
 				Item.Agent.ActionStartSeconds = Start;
 				Item.Agent.ActionClip = Action;

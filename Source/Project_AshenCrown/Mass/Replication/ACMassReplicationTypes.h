@@ -59,6 +59,10 @@ struct FACMassReplicatedAgent : public FReplicatedAgentBase
 	UPROPERTY(Transient)
 	uint8 ActionClip = MAX_uint8;
 
+	/** Stat Trait이 있는 대상만 사용. 0은 사망, 1~255는 생존 체력 비율 */
+	UPROPERTY(Transient)
+	uint8 HealthByte = MAX_uint8;
+
 	/** 서버에서 동작을 시작한 시각(초). 요청 전 및 취소 시 0 */
 	UPROPERTY(Transient)
 	float ActionStartSeconds = 0.f;

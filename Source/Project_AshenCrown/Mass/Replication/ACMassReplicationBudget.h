@@ -36,7 +36,7 @@ class FACMassReplicationBudget
 public:
 	void BeginGather(uint64 Frame);
 	void Observe(uint32 ID, float DistanceSq, bool bCombat, bool bImportant, double NextCheck,
-		bool bDestination = false, bool bAttacker = false);
+		bool bDestination = false, bool bAttacker = false, bool bCombatChanged = false);
 	void Plan(const FACMassReplicationLimits& Limits, const TMap<FMassNetworkID, FMassReplicatedAgentHandle>& Live, double Now);
 
 	bool IsSelected(uint32 ID) const { return Grants.Contains(ID); }
@@ -97,6 +97,7 @@ private:
 		bool bImportant;
 		bool bDestination;
 		bool bAttacker;
+		bool bCombatChanged;
 		bool bPresent = false;
 		bool bRetirable = false;
 

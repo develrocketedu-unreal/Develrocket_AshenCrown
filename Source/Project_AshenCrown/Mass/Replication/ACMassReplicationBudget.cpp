@@ -17,9 +17,9 @@ void FACMassReplicationBudget::BeginGather(const uint64 Frame)
 
 void FACMassReplicationBudget::Observe(const uint32 ID, const float DistanceSq,
 	const bool bCombat, const bool bImportant, const double NextCheck,
-	const bool bDestination, const bool bAttacker)
+	const bool bDestination, const bool bAttacker, const bool bCombatChanged)
 {
-	Candidates.Add({ID, DistanceSq, NextCheck, bCombat, bImportant, bDestination, bAttacker});
+	Candidates.Add({ID, DistanceSq, NextCheck, bCombat, bImportant, bDestination, bAttacker, bCombatChanged});
 }
 
 int32 FACMassReplicationBudget::AllocateBandwidth(const FACMassReplicationLimits& Limits,
@@ -236,23 +236,24 @@ void FACMassReplicationBudget::SchedulePoses()
 			return A.ID < B.ID;
 		});
 	}
-	// 검사 한도의 절반까지 근접·중요 대상에 우선 배정하고 남은 횟수는 기한순으로 배분
+	// 절반은 전투 상태 변화와 근접·중요 대상에 우선 배정한다. 연속 피격 중에도 나머지는 기한순으로 유지한다.
 	int32 Slots = ChangeLimit;
 	int32 Reserved = (ChangeLimit + 1) / 2;
 	if (Due.Num() > ChangeLimit)
 	{
-		for (const FCandidate& Candidate : Due)
+		auto Prioritize = [&](bool bChanges)
 		{
-			if (Candidate.IsUrgent() || Candidate.bImportant || Candidate.bDestination)
+			for (const FCandidate& Candidate : Due)
 			{
+				if (Candidate.bCombatChanged != bChanges) continue;
+				if (!bChanges && !Candidate.IsUrgent() && !Candidate.bImportant && !Candidate.bDestination) continue;
 				Grants.FindChecked(Candidate.ID) = EGrant::CheckPose;
 				--Slots;
-				if (--Reserved == 0)
-				{
-					break;
-				}
+				if (--Reserved == 0) break;
 			}
-		}
+		};
+		Prioritize(true);
+		if (Reserved > 0) Prioritize(false);
 	}
 	for (const FCandidate& Candidate : Due)
 	{

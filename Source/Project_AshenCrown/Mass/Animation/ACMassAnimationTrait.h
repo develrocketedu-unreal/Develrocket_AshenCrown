@@ -102,11 +102,17 @@ struct PROJECT_ASHENCROWN_API FACMassAnimationRequestFragment : public FMassFrag
 	/** 기존 호출 규약 유지. 시작 시각 0은 취소 상태이므로 첫 프레임에 작은 양수 사용 */
 	void PlayAttack(double ServerWorldSeconds)
 	{
+		if (bDead) return;
 		ActionClip = DefaultAttack;
 		ActionStartSeconds = FMath::Max(UE_SMALL_NUMBER, float(ServerWorldSeconds));
 	}
 
-	void CancelClip() { ActionStartSeconds = 0.f; ActionClip = DefaultAttack; }
+	void CancelClip()
+	{
+		if (bDead) return;
+		ActionStartSeconds = 0.f;
+		ActionClip = DefaultAttack;
+	}
 	/** 늦게 도착한 기존 공격 취소로 후속 피격·사망 요청이 지워지는 상황 방지 */
 	void CancelAttack()
 	{
@@ -119,6 +125,8 @@ struct PROJECT_ASHENCROWN_API FACMassAnimationRequestFragment : public FMassFrag
 	/** 서버가 판정한 이동 상태와 현재 동작의 베이크 인덱스 및 시작 시각(초) */
 	EACMassMotion Locomotion = EACMassMotion::Idle;
 	uint8 ActionClip = DefaultAttack;
+	/** 서버와 수신 월드 모두 사망 후 도착한 공격·취소 요청을 무시 */
+	bool bDead = false;
 	float ActionStartSeconds = 0.f;
 };
 

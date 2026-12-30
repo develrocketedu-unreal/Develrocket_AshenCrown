@@ -18,7 +18,9 @@
 #include "MassSpawner.h"
 #include "TimerManager.h"
 #include "Project_AshenCrown/Mass/Animation/ACMassAnimationTrait.h"
+#include "Project_AshenCrown/Mass/Combat/ACMassCombatSubsystem.h"
 #include "Project_AshenCrown/Mass/Replication/ACMassReplicationSubsystem.h"
+#include "Project_AshenCrown/Mass/Stats/ACMassStatTrait.h"
 #include "Project_AshenCrown/Mass/Visualization/ACMassImpostorComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "Mass/EntityFragments.h"
@@ -84,9 +86,10 @@ namespace AC::Mass::Debug
 		const FReplicatedAgentPositionYawData& Pose = Agent.GetPositionYaw();
 		// 복제 좌표와 실제 Transform을 비교하기 위한 Yaw 각도의 부호 범위 통일
 		const float YawDegrees = FRotator3f::NormalizeAxis(FMath::RadiansToDegrees(Pose.GetYaw()));
-		return FString::Printf(TEXT("Event=%s Client=%d NetID=%u Template=%llu Pos=(%s) YawDeg=%.3f Locomotion=%s ActionStart=%.3f ActionIndex=%u"),
+		return FString::Printf(TEXT("Event=%s Client=%d NetID=%u Template=%llu Pos=(%s) YawDeg=%.3f Locomotion=%s ActionStart=%.3f ActionIndex=%u HealthByte=%u"),
 			Event, ClientIndex, Agent.GetNetID().GetValue(), Agent.GetTemplateID().GetHash64(),
-			*Pose.GetPosition().ToString(), YawDegrees, *MotionName(EACMassMotion(Agent.Locomotion)), Agent.ActionStartSeconds, uint32(Agent.ActionClip));
+			*Pose.GetPosition().ToString(), YawDegrees, *MotionName(EACMassMotion(Agent.Locomotion)), Agent.ActionStartSeconds,
+			uint32(Agent.ActionClip), uint32(Agent.HealthByte));
 	}
 
 	void LogAgent(const UWorld* World, const TCHAR* Event, const FACMassReplicatedAgent& Agent, int32 ClientIndex)
@@ -143,6 +146,7 @@ namespace AC::Mass::Debug
 		uint32 ExampleID = 0;
 		int32 Matches = 0;
 		int32 Requests = 0;
+		int32 HealthEntities = 0;
 		int32 Showcase = 0;
 		int32 MissingPlayback = 0;
 		TMap<FName, int32> Clips;
@@ -192,6 +196,9 @@ namespace AC::Mass::Debug
 		Query.AddRequirement<FACMassAnimationFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 		Query.AddRequirement<FACMassLocomotionSampleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 		Query.AddConstSharedRequirement<FACMassAnimationParameters>(EMassFragmentPresence::Optional);
+		Query.AddRequirement<FACMassHealthFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+		Query.AddRequirement<FACMassCombatFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+		Query.AddConstSharedRequirement<FACMassStatParameters>(EMassFragmentPresence::Optional);
 		FMassExecutionContext Context(Manager);
 		TSet<uint32> SeenIDs;
 		Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk)
@@ -205,6 +212,10 @@ namespace AC::Mass::Debug
 			const auto Playback = Chunk.GetFragmentView<FACMassAnimationFragment>();
 			const auto Samples = Chunk.GetFragmentView<FACMassLocomotionSampleFragment>();
 			const auto* Settings = Chunk.GetConstSharedFragmentPtr<FACMassAnimationParameters>();
+			const auto Health = Chunk.GetFragmentView<FACMassHealthFragment>();
+			const auto Combat = Chunk.GetFragmentView<FACMassCombatFragment>();
+			const auto* Stats = Chunk.GetConstSharedFragmentPtr<FACMassStatParameters>();
+			Out.HealthEntities += Health.Num();
 			const bool bHasAttack = Settings && Settings->FindClip(TEXT("Attack")) != INDEX_NONE;
 			Out.Requests += Requests.Num();
 			if (Settings && Settings->Mode == EACMassMotion::Showcase)
@@ -278,6 +289,18 @@ namespace AC::Mass::Debug
 				Out.TargetState = FString::Printf(TEXT("NetID=%u Template=%llu Pos=(%s) YawDeg=%.3f Valid=%d"),
 					ID, Templates.IsEmpty() ? uint64(0) : Templates[It].ID.GetHash64(), *Transform.GetLocation().ToString(),
 					bValid ? Transform.Rotator().Yaw : 0.0, int32(bValid));
+				if (Stats)
+				{
+					Out.TargetState.Appendf(TEXT(" MaxHealth=%.2f"), Stats->Stats.MaxHealth);
+					if (!Combat.IsEmpty())
+					{
+						Out.TargetState.Appendf(TEXT(" HealthByte=%u Dead=%d"), uint32(Combat[It].HealthByte), int32(Combat[It].IsDead()));
+					}
+					if (!Health.IsEmpty())
+					{
+						Out.TargetState.Appendf(TEXT(" Health=%.2f"), Health[It].Health);
+					}
+				}
 				if (!Reps.IsEmpty())
 				{
 					Out.TargetState += TEXT(" Representation=") + UEnum::GetValueAsString(Reps[It].CurrentRepresentation);
@@ -546,11 +569,11 @@ namespace AC::Mass::Debug
 	static FString Summary(const FSnapshot& Data, const uint32 Target)
 	{
 		return FString::Printf(TEXT("Transforms=%d Replicated=%d InvalidTransforms=%d Bubbles=%d Items=%d ExampleID=%u Target=%u Matches=%d ")
-			TEXT("DuplicateIDs=%d FoundIn=%d Waiting=%d HeldSlots=%d CombatMissing=%d RemoteMissing=%d ActiveWarnings=%d ISM=%d Impostors=%d OffLOD=%d AnimEntities=%d Idle=%d Walk=%d Jog=%d Attack=%d InvalidClips=%d ActiveBlends=%d ClipTypes=%d"),
+			TEXT("DuplicateIDs=%d FoundIn=%d Waiting=%d HeldSlots=%d CombatMissing=%d RemoteMissing=%d ActiveWarnings=%d ISM=%d Impostors=%d OffLOD=%d AnimEntities=%d Idle=%d Walk=%d Jog=%d Attack=%d InvalidClips=%d ActiveBlends=%d ClipTypes=%d HealthEntities=%d"),
 			Data.Total, Data.Replicated, Data.InvalidTransforms, Data.Bubbles, Data.Items, Data.ExampleID, Target, Data.Matches,
 			Data.DuplicateIDs, Data.FoundIn, Data.Waiting, Data.HeldSlots, Data.CombatMissing, Data.RemoteMissing, Data.ActiveWarnings, Data.Instances, Data.Impostors, Data.OffLOD,
 			Data.Requests, Data.Clips.FindRef(TEXT("Idle")), Data.Clips.FindRef(TEXT("Walk")), Data.Clips.FindRef(TEXT("Jog")),
-			Data.Clips.FindRef(TEXT("Attack")), Data.InvalidClips, Data.Blends, Data.Clips.Num());
+			Data.Clips.FindRef(TEXT("Attack")), Data.InvalidClips, Data.Blends, Data.Clips.Num(), Data.HealthEntities);
 	}
 
 	static double ServerClock(const UWorld* World)
@@ -679,6 +702,38 @@ namespace AC::Mass::Debug
 		Timers.SetTimer(Session.Timer, Tick, 0.5f, Params);
 		UE_LOG(LogACMass, Display, TEXT("%s Event=WatchStarted Target=%u Seconds=%u"), *WorldLabel(World), Target, Seconds);
 	}
+
+	static void CombatCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		auto* Combat = World ? World->GetSubsystem<UACMassCombatSubsystem>() : nullptr;
+		if (!Combat) return;
+		uint32 ID = 0;
+		float Amount = 0.f;
+		bool bAccepted = false;
+		if (Args.Num() == 3 && (Args[0] == TEXT("damage") || Args[0] == TEXT("heal")) &&
+			ParseID(Args[1], ID) && LexTryParseString(Amount, *Args[2]))
+		{
+			const auto Effect = Args[0] == TEXT("damage") ? EACMassHealthEffect::Damage : EACMassHealthEffect::Heal;
+			bAccepted = Combat->QueueEffectByNetworkID(ID, Effect, Amount);
+		}
+		else if (Args.Num() == 7 && Args[0] == TEXT("area"))
+		{
+			FVector Center;
+			float Radius, HalfHeight;
+			if (LexTryParseString(Center.X, *Args[1]) && LexTryParseString(Center.Y, *Args[2]) &&
+				LexTryParseString(Center.Z, *Args[3]) && LexTryParseString(Radius, *Args[4]) &&
+				LexTryParseString(HalfHeight, *Args[5]) && LexTryParseString(Amount, *Args[6]))
+			{
+				bAccepted = Combat->QueueAreaEffect(Center, Radius, HalfHeight, EACMassHealthEffect::Damage, Amount);
+			}
+		}
+		UE_LOG(LogACMass, Display, TEXT("%s Event=CombatRequest Accepted=%d Args=%s"),
+			*WorldLabel(World), int32(bAccepted), *FString::Join(Args, TEXT(" ")));
+	}
+
+	static FAutoConsoleCommandWithWorldAndArgs CombatConsoleCommand(
+		TEXT("ac.Mass.Combat"), TEXT("서버 전투 요청. damage|heal <NetworkID> <양> 또는 area <X> <Y> <Z> <반경> <높이 허용차> <피해>"),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&CombatCommand));
 
 	static FAutoConsoleCommandWithWorldAndArgs DumpCommand(
 		TEXT("ac.Mass.Dump"), TEXT("월드·연결·애니메이션 상태와 점검 항목 조회. 선택 인자는 NetworkID"),

@@ -65,6 +65,9 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Mass|Warning")
 	bool CancelAttackWarning(int32 WarningID);
 
+	/** 사망한 시전자의 미발동 예고만 취소. 발신자가 없는 환경 예고(0)는 유지 */
+	void CancelAttackWarningsFrom(uint32 SourceNetworkID);
+
 	/** 기본 링과 같은 서버 시계를 사용하는 로컬 UI·이펙트용 목록 조회 */
 	UFUNCTION(BlueprintPure, Category="Mass|Warning")
 	const TArray<FACMassAttackWarning>& GetLocalWarnings() const { return LocalWarnings; }

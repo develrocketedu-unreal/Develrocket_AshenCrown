@@ -5,6 +5,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "Project_AshenCrown/Mass/Combat/ACMassCombatSubsystem.h"
 #include "Project_AshenCrown/Mass/Debug/ACMassDebug.h"
 
 namespace
@@ -43,6 +44,11 @@ int32 UACMassSignals::PublishAttackWarning(const FVector Center, const float Rad
 		return 0;
 	}
 
+	if (SourceNetworkID != 0)
+	{
+		const auto* Combat = GetWorld()->GetSubsystem<UACMassCombatSubsystem>();
+		if (Combat && Combat->IsAwaitingDespawn(uint32(SourceNetworkID))) return 0;
+	}
 	const int32 ID = AllocateID();
 	FServerWarning& Entry = Pending.Add(ID);
 	Entry.Target = Target;
@@ -55,6 +61,19 @@ int32 UACMassSignals::PublishAttackWarning(const FVector Center, const float Rad
 	Entry.Data.ImpactServerSeconds = ImpactServerSeconds;
 	bDispatchDirty = true;
 	return ID;
+}
+
+void UACMassSignals::CancelAttackWarningsFrom(const uint32 SourceNetworkID)
+{
+	if (!SourceNetworkID || !IsAuthorityWorld()) return;
+	for (auto It = Pending.CreateIterator(); It; ++It)
+	{
+		if (It.Value().Data.SourceNetworkID == SourceNetworkID)
+		{
+			It.RemoveCurrent();
+			bDispatchDirty = true;
+		}
+	}
 }
 
 bool UACMassSignals::CancelAttackWarning(const int32 WarningID)

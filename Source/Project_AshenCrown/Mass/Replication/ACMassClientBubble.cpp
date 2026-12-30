@@ -4,6 +4,7 @@
 #include "ACMassSignals.h"
 #include "Net/UnrealNetwork.h"
 #include "Project_AshenCrown/Mass/Animation/ACMassAnimationTrait.h"
+#include "Project_AshenCrown/Mass/Stats/ACMassStatTrait.h"
 #include "Engine/World.h"
 #include "Hash/CityHash.h"
 #include "UObject/CoreNet.h"
@@ -79,14 +80,19 @@ void FACMassClientBubbleHandler::PreReplicatedRemove(TArrayView<int32> RemovedIn
 }
 #endif
 
-static void ApplyAnimationRequest(const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent)
+static void ApplyCombatAndMotion(const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent)
 {
+	if (auto* Combat = Entity.GetFragmentDataPtr<FACMassCombatFragment>())
+	{
+		Combat->HealthByte = Agent.HealthByte;
+	}
 	// 같은 연결에 정적 메시도 포함되므로 애니메이션 요청이 있는 개체만 갱신
 	if (auto* Request = Entity.GetFragmentDataPtr<FACMassAnimationRequestFragment>())
 	{
 		Request->Locomotion = Agent.Locomotion <= uint8(EACMassMotion::Jog)
 			? static_cast<EACMassMotion>(Agent.Locomotion) : EACMassMotion::Idle;
 		Request->ActionClip = Agent.ActionClip;
+		Request->bDead = Agent.HealthByte == 0;
 		Request->ActionStartSeconds = Agent.ActionStartSeconds;
 	}
 }
@@ -103,12 +109,13 @@ void FACMassClientBubbleHandler::PostReplicatedAdd(TArrayView<int32> AddedIndice
 		{
 			FTransformHandler::AddRequirementsForSpawnQuery(Query);
 			Query.AddRequirement<FACMassAnimationRequestFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+			Query.AddRequirement<FACMassCombatFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
 		},
 		[this](FMassExecutionContext& Context) { Transforms.CacheFragmentViewsForSpawnQuery(Context); },
 		[this](const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent, int32 Index)
 		{
 			Transforms.SetSpawnedEntityData(Index, Agent.GetPositionYaw());
-			ApplyAnimationRequest(Entity, Agent);
+			ApplyCombatAndMotion(Entity, Agent);
 		},
 		[this](const FMassEntityView& Entity, const FACMassReplicatedAgent& Agent) { ApplyChange(Entity, Agent, true); });
 	// 생성 쿼리 종료 직후 청크에서 빌린 Fragment 뷰 해제
@@ -148,7 +155,7 @@ void FACMassClientBubbleHandler::ApplyChange(const FMassEntityView& Entity, cons
 	{
 		FTransformHandler::SetModifiedEntityData(Entity, Agent.GetPositionYaw());
 	}
-	ApplyAnimationRequest(Entity, Agent);
+	ApplyCombatAndMotion(Entity, Agent);
 }
 #endif
 

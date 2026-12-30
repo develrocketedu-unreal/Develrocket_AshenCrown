@@ -55,7 +55,7 @@ bool FACMassAnimationRequestFragment::PlayClip(const FACMassAnimationParameters&
 	const double ServerWorldSeconds)
 {
 	const int32 Index = Settings.FindClip(Key);
-	if (Index == INDEX_NONE || !FMath::IsFinite(ServerWorldSeconds) || ServerWorldSeconds < 0.)
+	if (bDead || Index == INDEX_NONE || !FMath::IsFinite(ServerWorldSeconds) || ServerWorldSeconds < 0.)
 	{
 		return false;
 	}

@@ -15,6 +15,23 @@ UE 5.9 · `/Game/Developers/dnj45/MassEffect_Test` · 기본 설정 `DA_Mass_Cub
 
 **PIE 실시간 통계**를 켜면 같은 에디터 프로세스의 플레이 월드별 엔티티, 연결별 전송 목록 합계, 보간, 렌더링 등록, 임포스터, 재생 종류와 오류 수를 1초마다 확인할 수 있다. 별도 프로세스는 각 창에서 `ac.Mass.Dump`를 실행한다. 임포스터는 전체 등록 수에 포함되며 실제로 화면에 그려진 개수와 차이가 있을 수 있다.
 
+## 데이터 테이블로 기본 스탯 연결하기
+
+1. 콘텐츠 브라우저에서 **데이터 테이블**을 만들고 행 구조체로 **AC Mass Stat Row**(`FACMassStatRow`)를 선택한다. 플레이어 GAS용 `FACCharacterStatRow`와는 별개다.
+2. 행을 추가하고 값을 저장한다. 최대 체력은 1 이상, 나머지는 0 이상이다. `MoveSpeed`는 cm/s, `AttackSpeed`는 초당 공격 횟수, `AttackRange`와 `CollisionRadius`는 cm 단위다.
+3. 사용할 Mass Entity Config의 **Traits**에 **AC Mass Stat**을 추가한다. **Stat Row → Data Table**에서 테이블을 고른 뒤 **Row Name**에서 행을 지정한다. **Validate Entity Config**로 확인한다. 테이블이나 행이 없거나 값이 잘못되면 검증에 실패하고 해당 Trait은 스탯과 체력을 등록하지 않는다.
+4. 이 설정을 스포너의 **Entity Types**에 연결한다. 스탯만 변경할 때는 다시 베이크할 필요가 없다. 템플릿 생성 시 값을 복사하므로 플레이를 종료하고 다시 시작한다.
+
+예제는 `/Game/Developers/dnj45/Mass/Config/DA_Mass_Manny_Stats`다. 기존 애니메이션 설정을 복제해 같은 폴더의 `DT_EntityStats`에서 `Manny` 행을 연결했다. 원본 설정과 맵은 그대로 유지했다.
+
+| 행 | MaxHealth | AttackPower | Defense | MoveSpeed | AttackSpeed | AttackRange | CollisionRadius | ExpReward |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Manny | 100 | 10 | 0 | 350 | 1 | 150 | 40 | 0 |
+
+- 프로세서에서는 `FACMassStatParameters::Stats`를 읽는다. 같은 기본값을 공유하고 서버·독립 실행 월드에서만 개별 `FACMassHealthFragment::Health`를 최대 체력으로 초기화한다.
+- [피해·회복과 피격·사망 연동](../Combat/README.md)의 서버 API로 체력을 변경한다. 이동 및 공격 대상 선택에서는 `FACMassCombatFragment::IsDead()`가 참인 개체를 제외한다. 보상 지급은 사망 이벤트를 받는 게임 코드에서 결정한다.
+- 서버의 `ac.Mass.Dump`에서 `HealthEntities`로 현재 체력 보유 수를 확인한다. `ac.Mass.Dump 1`처럼 유효한 NetworkID를 지정하면 `MaxHealth`, `HealthByte`, `Dead`가 표시된다. 정밀한 `Health`는 서버·독립 실행 월드에서만 표시된다. 원격 클라이언트는 최초 수신·변경·재진입에 같은 전투 상태를 적용한다.
+
 ## 이동 담당자가 연결할 지점
 
 1. 이동 Processor는 `EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone`에서 실행한다. 리슨 호스트도 서버 경로를 사용한다. 이동 대상은 팀에서 정의한 이동용 Tag나 Fragment로 한정한다.
@@ -275,3 +292,5 @@ Git 코드와 UVCS 에셋을 함께 동기화하고 에디터 타깃을 빌드�
 - `Content/Developers/dnj45/MassEffect_Animated.umap`
 - `Content/Developers/dnj45/Mass/Config/DA_Mass_Manny_Animated.uasset`과 `Content/Developers/dnj45/Mass/Animated/`
 - `Content/__ExternalActors__/Developers/dnj45/MassEffect_Animated/`과 `Content/__ExternalObjects__/Developers/dnj45/MassEffect_Animated/`
+
+스탯 예제를 사용할 때는 `Content/Developers/dnj45/Mass/Config/`의 `DT_EntityStats.uasset`과 `DA_Mass_Manny_Stats.uasset`도 UVCS로 함께 동기화한다.
