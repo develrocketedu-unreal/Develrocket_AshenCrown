@@ -4,11 +4,14 @@
 에디터에서만 변환하고 게임에서는 생성된 재질과 텍스처 사용
 """
 import argparse
-import re
+import sys
 import struct
 from pathlib import Path
 
 import unreal as ue
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ACMassBake as bake
 
 ASSETS = ue.EditorAssetLibrary
 TOOLS = ue.AssetToolsHelpers.get_asset_tools()
@@ -31,8 +34,14 @@ def options():
     parser.add_argument("--config", default="/Game/Developers/dnj45/Mass/Config/DA_Mass_Cube")
     parser.add_argument("--name", default="Cube")
     parser.add_argument("--cutover", type=float, default=2.08)
-    args = parser.parse_args()
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", args.name) or not 2 <= args.cutover < 3:
+    parser.add_argument("--folder", default=FOLDER)
+    parser.add_argument("--clone", action="store_true", help="원본을 유지하고 새 설정에만 임포스터 연결")
+    args = bake.options(parser)
+    if args.job:
+        args.clone = True
+    if args.reuse and not args.clone:
+        raise ValueError("정적 임포스터 캐시 사용에는 원본을 보존하는 --clone 옵션이 필요합니다.")
+    if not 2 <= args.cutover < 3:
         raise ValueError("영문으로 시작하는 에셋 이름과 2 이상 3 미만의 LOD 경계가 필요합니다.")
     return args
 
@@ -52,7 +61,7 @@ def finish_compilation():
     ue.SystemLibrary.execute_console_command(world, "Editor.AsyncAssetCompilationFinishAll")
 
 
-def source(config, name):
+def source(config, name, clone=False):
     asset = ue.load_asset(config)
     if not asset:
         raise ValueError(f"Mass 설정을 찾을 수 없습니다. {config}")
@@ -60,6 +69,8 @@ def source(config, name):
     visuals = [t for t in traits if isinstance(t, ue.MassMovableVisualizationTrait)]
     if len(visuals) != 1:
         raise ValueError("설정 자체에 MassMovableVisualizationTrait이 하나 있어야 합니다.")
+    if any(isinstance(t, ue.ACMassAnimationTrait) for t in traits):
+        raise ValueError("애니메이션 설정은 정적 베이크 대신 애니메이션 모드를 사용하세요.")
     visual = visuals[0]
     desc = visual.get_editor_property("static_mesh_instance_desc")
     meshes = desc.get_editor_property("meshes")
@@ -72,7 +83,10 @@ def source(config, name):
         raise ValueError("유효한 원본 메시와 0에서 시작하는 LOD 범위가 필요합니다.")
     if not rebuild and near.get_editor_property("max_lod_significance") < 3:
         raise ValueError("기존에 별도 LOD 범위가 지정된 설정입니다.")
-    # 같은 출력 이름을 쓰는 다른 Mass 설정의 에셋을 보호하기 위한 소유자 태그 확인
+    # 복제 모드는 공통 캐시에서 입력과 결과를 대조한 후 기존 파일 보호
+    if clone:
+        return asset, visual, desc, near
+    # 원본 갱신 모드는 출력 이름이 같은 다른 설정의 에셋 보호를 위해 소유자 태그 확인
     paths = (f"M_MassImp_{name}", f"T_MassImp_{name}_ColorMask", f"T_MassImp_{name}_Normals")
     for package in paths:
         path = f"{FOLDER}/{package}"
@@ -147,7 +161,7 @@ def capture(near, diameter):
                     covered += 1
                 if not covered or covered == TILE * TILE:
                     raise RuntimeError(f"잘못된 캡처 ({x},{y}) {covered} pixels")
-            log(f"행 {y+1}/{ROWS} 완료. 마지막 타일 {covered}픽셀")
+            bake.status(f"시점 촬영 {y+1}/{ROWS} · 마지막 타일 {covered}픽셀", .1 + .7 * (y+1)/ROWS)
         return color, normal
     finally:
         eye.capture_component2d.set_editor_property("texture_target", None)
@@ -159,7 +173,7 @@ def capture(near, diameter):
 def texture(data, prefix, suffix):
     # 에디터 재임포트용 TGA는 Saved에 보관하고 런타임에는 변환된 텍스처만 사용
     name = f"T_MassImp_{prefix}_{suffix}"
-    path = Path(ue.Paths.convert_relative_path_to_full(ue.Paths.project_saved_dir())) / "MassImpostors"
+    path = Path(ue.Paths.convert_relative_path_to_full(ue.Paths.project_saved_dir())) / "MassImpostors" / FOLDER[6:]
     path.mkdir(parents=True, exist_ok=True)
     file = path / (name + ".tga")
     header = struct.pack("<BBB5xHHHHBB", 0, 0, 2, 0, 0, COLUMNS*TILE, ROWS*TILE, 32, 0x28)
@@ -308,12 +322,27 @@ def attach(asset, visual, desc, near, mat, diameter, cutover):
 
 
 def build():
+    global FOLDER
     args = options()
-    asset, visual, desc, near = source(args.config, args.name)
+    FOLDER = args.folder
+    asset, visual, desc, near = source(args.config, args.name, args.clone)
+    if args.clone:
+        dest = FOLDER + f"/DA_Mass_{args.name}_Static"
+        paths = [dest, FOLDER + f"/M_MassImp_{args.name}",
+                 FOLDER + f"/T_MassImp_{args.name}_ColorMask", FOLDER + f"/T_MassImp_{args.name}_Normals"]
+        if not bake.begin(args, [args.config], paths, "정적 임포스터 · 32×16 시점", __file__):
+            return
+    elif args.check:
+        bake.status("정적 임포스터 검사 완료", 1., "Checked")
+        return
     # 촬영 방향에 관계없이 원본이 타일을 넘지 않도록 경계구 양쪽에 여백 확보
     finish_compilation()
     diameter = near.get_editor_property("mesh").get_bounds().sphere_radius * 2.15
     albedo, normals = capture(near, diameter)
+    if args.clone:
+        if not ASSETS.duplicate_asset(args.config, dest):
+            raise RuntimeError(f"새 Mass 설정 복제 실패 {dest}")
+        asset, visual, desc, near = source(dest, args.name)
     color = texture(albedo, args.name, "ColorMask")
     normal = texture(normals, args.name, "Normals")
     scale = near.get_editor_property("local_transform").get_editor_property("scale3d")
@@ -328,7 +357,8 @@ def build():
             raise RuntimeError(f"저장 실패 {generated.get_path_name()}")
         log(generated.get_path_name())
     attach(asset, visual, desc, near, mat, diameter, args.cutover)
+    bake.complete(asset.get_path_name().split(".")[0])
 
 
 if __name__ == "__main__":
-    build()
+    bake.run(build)

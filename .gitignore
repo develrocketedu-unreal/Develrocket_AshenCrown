@@ -46,6 +46,9 @@ Backup/
 Thumbs.db
 Desktop.ini
 
+# Mass 베이크 스크립트의 로컬 캐시
+/Scripts/__pycache__/
+
 # Logs and temporary files
 *.log
 *.tmp

@@ -2,6 +2,7 @@
 
 #include "ACMassClientBubble.h"
 #include "Project_AshenCrown/Mass/Animation/ACMassAnimationTrait.h"
+#include "Project_AshenCrown/Mass/Stats/ACMassStatTrait.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "MassCommonFragments.h"
@@ -14,6 +15,7 @@ void UACMassReplicator::AddRequirements(FMassEntityQuery& EntityQuery)
 	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
 	// 애니메이션 Trait이 없는 정적 개체도 같은 쿼리에서 복제하도록 선택 항목으로 등록
 	EntityQuery.AddRequirement<FACMassAnimationRequestFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+	EntityQuery.AddRequirement<FACMassCombatFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 	EntityQuery.AddRequirement<FMassReplicationViewerInfoFragment>(EMassFragmentAccess::ReadOnly);
 }
 
@@ -33,6 +35,16 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 	const TArrayView<FMassReplicatedAgentFragment> Agents = Context.GetMutableFragmentView<FMassReplicatedAgentFragment>();
 
 	const auto Requests = Context.GetFragmentView<FACMassAnimationRequestFragment>();
+	const auto Combat = Context.GetFragmentView<FACMassCombatFragment>();
+	// 같은 체력 바이트로 반올림된 연속 피격도 시작 시각으로 구분
+	auto HasCombatChange = [&](int32 Index, FMassReplicatedAgentHandle Handle)
+	{
+		if (Combat.IsEmpty() || !Handle.IsValid()) return false;
+		const auto& Agent = Bubble.GetAgentChecked(Handle);
+		return Agent.HealthByte != Combat[Index].HealthByte ||
+			(!Requests.IsEmpty() && (Agent.ActionClip != Requests[Index].ActionClip ||
+				Agent.ActionStartSeconds != Requests[Index].ActionStartSeconds));
+	};
 	const auto NetIDs = Context.GetFragmentView<FMassNetworkIDFragment>();
 	const auto ViewerInfo = Context.GetFragmentView<FMassReplicationViewerInfoFragment>();
 	const auto LODs = Context.GetMutableFragmentView<FMassReplicationLODFragment>();
@@ -48,6 +60,8 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 	for (auto It = Context.CreateEntityIterator(); It; ++It)
 	{
 		auto& LOD = LODs[It].LOD;
+		FMassReplicatedAgentData& State = Agents[It].AgentData;
+		const uint32 ID = NetIDs[It].NetID.GetValue();
 		float DistanceSq = ViewerInfo[It].ClosestViewerDistanceSq;
 		// 3인칭 카메라와 소유 Pawn 중 더 가까운 위치를 기준으로 전투 거리 계산
 		if (Pawn)
@@ -56,9 +70,13 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 			DistanceSq = FMath::Min(DistanceSq, PawnSq);
 		}
 		const bool bCombat = CombatSq > 0.f && DistanceSq <= CombatSq;
-		if (DistanceSq < RangeSq)
+		float DestinationSq = 0.f;
+		const bool bDestination = BubbleInfo.IsDestination(ID, Transforms[It].GetTransform().GetLocation(), DestinationSq);
+		const bool bAttacker = BubbleInfo.IsAttacker(ID);
+		const bool bInRange = DistanceSq < RangeSq || bDestination;
+		if (bInRange)
 		{
-			if (bCombat || bImportant)
+			if (bCombat || bImportant || bDestination || bAttacker)
 			{
 				// 거리별 인원 제한 이후에도 근접·중요 대상이 우선순위 경쟁에 참여하도록 후보 복원
 				LOD = EMassLOD::High;
@@ -68,13 +86,19 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 				// 전투 반경에 접근하는 개체를 미리 등록하기 위한 중간 LOD 후보 복원
 				LOD = EMassLOD::Medium;
 			}
+			else if (LOD == EMassLOD::Off && State.Handle.IsValid())
+			{
+				// 엔진의 인원수 조정으로 밀린 기존 대상도 순차 교체가 끝날 때까지 후보 유지
+				LOD = EMassLOD::Low;
+			}
 		}
 
-		FMassReplicatedAgentData& State = Agents[It].AgentData;
-		const uint32 ID = NetIDs[It].NetID.GetValue();
-		if (LOD < EMassLOD::Off && ID != 0 && FMath::IsFinite(DistanceSq))
+		if (bInRange && LOD < EMassLOD::Off && ID != 0 && FMath::IsFinite(DistanceSq))
 		{
-			Budget.Observe(ID, DistanceSq, bCombat, bImportant, State.LastUpdateTime + Params.UpdateInterval[LOD]);
+			// 사전 동기화의 일반 후보는 출발지와의 거리 대신 도착지 중심부터 등록
+			const float RankSq = bDestination && !bCombat && !bImportant && !bAttacker ? DestinationSq : DistanceSq;
+			Budget.Observe(ID, RankSq, bCombat, bImportant, State.LastUpdateTime + Params.UpdateInterval[LOD],
+				bDestination, bAttacker, HasCombatChange(It, State.Handle));
 			if (Budget.IsSelected(ID))
 			{
 				continue;
@@ -104,9 +128,11 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 		FReplicatedAgentPositionYawData& Data = Agent.GetReplicatedPositionYawDataMutable();
 		Data.SetPosition(Transform.GetLocation());
 		Data.SetYaw(static_cast<float>(FMath::DegreesToRadians(Transform.Rotator().Yaw)));
-		// 중도 접속 시 남은 공격 구간만 재생할 수 있도록 서버의 시작 시각 전달
+		// 중도 접속 시 남은 동작 구간만 재생할 수 있도록 서버의 시작 시각 전달
 		Agent.Locomotion = Requests.IsEmpty() ? 0 : uint8(Requests[Index].Locomotion);
-		Agent.AttackStartSeconds = Requests.IsEmpty() ? 0.f : Requests[Index].AttackStartSeconds;
+		Agent.ActionClip = Requests.IsEmpty() ? MAX_uint8 : Requests[Index].ActionClip;
+		Agent.ActionStartSeconds = Requests.IsEmpty() ? 0.f : Requests[Index].ActionStartSeconds;
+		Agent.HealthByte = Combat.IsEmpty() ? MAX_uint8 : Combat[Index].HealthByte;
 		const FMassReplicatedAgentHandle NewHandle = Bubble.AddAgent(Chunk.GetEntity(Index), Agent);
 #if !UE_BUILD_SHIPPING
 		if (TraceID && Agent.GetNetID().GetValue() == TraceID)
@@ -122,19 +148,25 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 	{
 		// 가까운 플레이어와 먼 플레이어가 서로 다른 주기로 갱신되도록 연결별 검사 시각 사용
 		FMassReplicatedAgentData& State = Agents[Index].AgentData;
-		if (Now - State.LastUpdateTime >= Params.UpdateInterval[LOD] && Budget.TryCheckPose(NetIDs[Index].NetID.GetValue()))
+		if ((Now - State.LastUpdateTime >= Params.UpdateInterval[LOD] || HasCombatChange(Index, Handle))
+			&& Budget.TryCheckPose(NetIDs[Index].NetID.GetValue()))
 		{
 			State.LastUpdateTime = Now;
 			FACMassAgentItem& Item = Bubble.GetAgentItem(Handle);
 			const int32 PreviousKey = Item.ReplicationKey;
 			// 위치가 그대로인 공격 시작·취소도 전송하고 같은 프레임의 이동과 하나의 변경으로 집계
 			Bubble.Transforms.SetBubblePositionYawFromTransform(Handle, Transforms[Index].GetTransform());
-			const float Start = Requests.IsEmpty() ? 0.f : Requests[Index].AttackStartSeconds;
+			const float Start = Requests.IsEmpty() ? 0.f : Requests[Index].ActionStartSeconds;
 			const uint8 Motion = Requests.IsEmpty() ? 0 : uint8(Requests[Index].Locomotion);
-			if (Item.Agent.AttackStartSeconds != Start || Item.Agent.Locomotion != Motion)
+			const uint8 Action = Requests.IsEmpty() ? MAX_uint8 : Requests[Index].ActionClip;
+			const uint8 HealthByte = Combat.IsEmpty() ? MAX_uint8 : Combat[Index].HealthByte;
+			if (Item.Agent.HealthByte != HealthByte || Item.Agent.ActionStartSeconds != Start ||
+				Item.Agent.Locomotion != Motion || Item.Agent.ActionClip != Action)
 			{
+				Item.Agent.HealthByte = HealthByte;
 				Item.Agent.Locomotion = Motion;
-				Item.Agent.AttackStartSeconds = Start;
+				Item.Agent.ActionStartSeconds = Start;
+				Item.Agent.ActionClip = Action;
 				// 위치 변경으로 이미 갱신한 복제 키의 중복 증가 방지
 				if (Item.ReplicationKey == PreviousKey)
 				{

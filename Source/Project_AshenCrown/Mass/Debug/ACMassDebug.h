@@ -23,6 +23,9 @@ namespace AC::Mass::Debug
 	/** 게임 스레드에서 공유하는 추적 대상 NetworkID 조회, 0은 추적 해제 상태 */
 	uint32 GetTraceID();
 
+	/** 근접 목록 대조와 예고 수신 확인을 위한 선택 계측 상태 */
+	bool IsAuditEnabled();
+
 	/** 단일 프로세스 PIE에서 월드와 네트워크 역할을 구분하기 위한 로그 접두어 */
 	FString WorldLabel(const UWorld* World);
 

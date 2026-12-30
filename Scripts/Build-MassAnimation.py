@@ -7,18 +7,23 @@ UnrealEditor-Cmd.exe Project_AshenCrown.uproject -run=pythonscript -EnablePlugin
 
 기존 에셋 보존을 위해 재생성 시 --name MannyV2처럼 새 이름 지정
 생성한 설정을 스포너의 Entity Types에 연결
-메시와 같은 스켈레톤의 30fps 시퀀스를 대기·걷기·달리기·공격 순으로 지정
+메시와 같은 스켈레톤의 30fps 시퀀스와 --keys, --poses, --ends 목록을 동일한 순서로 지정
+기본 네 동작은 키·포즈 수·종료 정책 생략 가능. --check로 사전 검사, --reuse로 동일 결과 재사용
 다른 모델 사용 시 --mesh, --clips, --master, --instances를 함께 변경
 WPO가 비어 있는 단일 마스터 재질과 해당 재질을 직접 상속한 슬롯 순서별 인스턴스 사용
 --config에는 근거리 메시와 원거리 평면의 LOD 구간이 이어지는 Mass 설정 지정
 """
 import argparse
 import math
-import re
 import struct
+import uuid
+import sys
 from pathlib import Path
 
 import unreal as u
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ACMassBake as bake
 
 ASSETS = u.EditorAssetLibrary
 TOOLS = u.AssetToolsHelpers.get_asset_tools()
@@ -33,11 +38,13 @@ DEFAULT_CLIPS = [
     "Unarmed/Attack/MM_Attack_01",
 ]
 # 포즈별 블록 내 시점 배열과 블록 순서를 캡처 코드와 재생 셰이더에서 공유
-COLS, ROWS, MID, TILE = 16, 8, 3, 48
-POSES = (6, 14, 18, 12)
-FRAMES_X = 5
-SIDE = 4096
+COLS, ROWS, MID = 16, 8, 3
+DEFAULT_KEYS = ("Idle", "Walk", "Jog", "Attack")
+DEFAULT_POSES = (6, 14, 18, 12)
 FPS = 30
+# 캡처·셰이더 검증 실패 시 부분 결과가 Content에 남지 않도록 저장 순서만 예약
+PENDING = []
+CAPTURE_ID = uuid.uuid4().hex
 
 
 def options():
@@ -51,18 +58,34 @@ def options():
     parser.add_argument("--config", default=MASS + "/Config/DA_Mass_Manny")
     parser.add_argument("--mesh", default=SOURCE + "/Meshes/SKM_Manny_Simple")
     parser.add_argument("--lod", type=int, default=2)
-    parser.add_argument("--clips", nargs=4, default=[SOURCE + "/Anims/" + clip for clip in DEFAULT_CLIPS])
+    parser.add_argument("--clips", nargs="+", default=[SOURCE + "/Anims/" + clip for clip in DEFAULT_CLIPS])
     parser.add_argument("--master", default=MASS + "/Manny/M_Manny_Mass")
     parser.add_argument("--instances", nargs="+", default=[MASS + f"/Manny/MI_Manny_Mass_0{i}" for i in (1, 2)])
     parser.add_argument("--diameter", type=float, default=304.0)
     parser.add_argument("--center-z", type=float, default=86.0)
     parser.add_argument("--showcase", action="store_true")
-    args = parser.parse_args()
-    args.folder = args.folder.rstrip("/")
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", args.name) or not re.fullmatch(r"/Game(/[\w]+)+", args.folder):
-        raise ValueError("영문으로 시작하는 이름과 /Game/ 하위 출력 폴더를 지정하세요.")
+    parser.add_argument("--keys", nargs="+")
+    parser.add_argument("--poses", type=int, nargs="+")
+    parser.add_argument("--ends", nargs="+")
+    parser.add_argument("--side", type=int, default=4096)
+    parser.add_argument("--tile", type=int, default=48)
+    args = bake.options(parser)
     if args.lod < 0 or not math.isfinite(args.center_z) or not 0 < args.diameter <= 10000:
         raise ValueError("캡처 중심, 크기 또는 LOD 번호가 잘못됐습니다.")
+    if not args.clips or not args.instances:
+        raise ValueError("애니메이션과 재질 슬롯이 각각 하나 이상 필요합니다.")
+    if args.keys is None:
+        args.keys = [DEFAULT_KEYS[i] if i < 4 else f"Action{i + 1}" for i in range(len(args.clips))]
+    if len(args.keys) != len(args.clips):
+        raise ValueError("애니메이션과 키의 개수가 다릅니다.")
+    defaults = dict(zip((k.lower() for k in DEFAULT_KEYS), DEFAULT_POSES))
+    if args.poses is None:
+        args.poses = [defaults.get(k.lower(), 12) for k in args.keys]
+    if args.ends is None:
+        args.ends = ["Loop" if k.lower() in ("idle", "walk", "jog") else "Once" for k in args.keys]
+    args.across, args.capacity, args.pages = bake.layout(args.keys, args.poses, args.ends, args.side, args.tile)
+    for asset in [args.mesh, args.master, *args.clips, *args.instances]:
+        bake.package(asset)
     return args
 
 
@@ -96,8 +119,14 @@ def require(path, kind):
 
 
 def save(asset):
-    if not ASSETS.save_loaded_asset(asset, only_if_is_dirty=False):
-        raise RuntimeError(f"{asset.get_path_name()} 저장 실패")
+    PENDING.append(asset)
+
+
+def commit_results():
+    # 설정은 의존 에셋의 저장이 모두 끝난 뒤 마지막으로 기록
+    for asset in PENDING:
+        if not ASSETS.save_loaded_asset(asset, only_if_is_dirty=False):
+            raise RuntimeError(f"{asset.get_path_name()} 저장 실패")
 
 
 def outputs(args):
@@ -115,10 +144,10 @@ def outputs(args):
     }
     for i in range(len(args.instances)):
         paths[i] = folder + f"MI_{name}_VAT_{i + 1:02d}"
-    # 변환을 시작하기 전에 모든 출력 경로의 기존 에셋과 이름 충돌 검사
-    for path in paths.values():
-        if ASSETS.does_asset_exist(path):
-            raise FileExistsError(f"{path} 에셋이 존재합니다. --name으로 새 이름을 지정하세요.")
+    if args.pages > 1:
+        for i in range(args.pages):
+            for key in ("color", "atlas"):
+                paths[key, i] = paths[key] + f"_P{i + 1:02d}"
     return paths
 
 
@@ -149,7 +178,7 @@ def create_vat(args, paths, skeleton, clips, counts):
     finish()
     pos = create(paths["pos"], u.Texture2D, u.Texture2DFactoryNew())
     normals = create(paths["normal"], u.Texture2D, u.Texture2DFactoryNew())
-    # 루프 끝에 중복된 첫 프레임을 제외하기 위해 마지막 샘플 인덱스 지정
+    # 반복 동작만 중복된 끝 프레임을 제외하고 단발·유지 동작은 마지막 원본 키까지 포함
     entries = [
         u.AnimToTextureAnimSequenceInfo(anim_sequence=clip, enabled=True, use_custom_range=True,
                                         start_frame=0, end_frame=count - 1)
@@ -160,7 +189,7 @@ def create_vat(args, paths, skeleton, clips, counts):
         u.AnimToTextureDataAsset(), skeletal_mesh=skeleton, static_mesh=sm,
         skeletal_lod_index=args.lod, static_lod_index=0, uv_channel=1, sample_rate=FPS,
         mode=u.AnimToTextureMode.VERTEX, precision=u.AnimToTexturePrecision.SIXTEEN_BITS,
-        max_width=1024, max_height=4096, enforce_power_of_two=True, num_driver_triangles=1,
+        max_width=args.vat_width, max_height=4096, enforce_power_of_two=True, num_driver_triangles=1,
         vertex_position_texture=pos, vertex_normal_texture=normals, anim_sequences=entries,
     )
     locks = [get(clip, "force_root_lock") for clip in clips]
@@ -239,24 +268,26 @@ class Graph:
             raise RuntimeError(f"{self.mat.get_name()} 컴파일 실패 {errors}")
 
 
-def with_frames(shader, counts):
-    # 클립별 길이가 다른 두 재질에 같은 방식으로 시작 프레임 오프셋 계산
+def with_frames(shader, counts, ends):
+    # 재질에 필요한 클립별 상수만 생성하여 동적 배열 길이와 VAT·원거리 시작 오프셋 일치
     starts = [sum(counts[:i]) for i in range(len(counts))]
-    return shader.replace("SIZES", ",".join(map(str, counts))).replace("STARTS", ",".join(map(str, starts)))
+    n = len(counts)
+    header = (f"int clipIndex=clamp((int)round(Clip),0,{n - 1});\n"
+              f"const float sizes[{n}]={{" + ",".join(map(str, counts)) + "};\n"
+              f"const float starts[{n}]={{" + ",".join(map(str, starts)) + "};\n"
+              f"const int loops[{n}]={{" + ",".join("1" if e == "Loop" else "0" for e in ends) + "};\n")
+    return header + shader
 
 
-def near_material(mat, data, pos, normals, counts):
+def near_material(mat, data, pos, normals, counts, ends):
     # UV1에 저장된 텍셀 중심에서 프레임별 행 간격만큼 이동해 인접한 두 포즈 보간
     graph = Graph(mat)
     shader = """
-float4 sizes=float4(SIZES);
-float4 starts=float4(STARTS);
-int clipIndex=clamp((int)round(Clip),0,3);
 float frames=sizes[clipIndex];
-float t=saturate(Phase)*frames;
+float t=saturate(Phase)*(loops[clipIndex]!=0 ? frames : frames-1);
 float f0=min(floor(t),frames-1);
 // 공격은 끝 포즈를 유지하고 반복 동작만 첫 프레임으로 연결
-float f1=(f0+1<frames)?f0+1:((clipIndex==3)?f0:0);
+float f1=(f0+1<frames)?f0+1:((loops[clipIndex]!=0)?0:f0);
 float2 uv0=IndexUV+float2(0,(starts[clipIndex]+f0)*STRIDE);
 float2 uv1=IndexUV+float2(0,(starts[clipIndex]+f1)*STRIDE);
 float3 n0=Texture2DSampleLevel(Normals,NormalsSampler,uv0,0).rgb;
@@ -269,7 +300,7 @@ return float3(MINIMUM)+float3(SPAN)*lerp(a,b,frac(t));
     origin = get(data, "vertex_min_b_box")
     extent = get(data, "vertex_size_b_box")
     mins, spans = (origin.x, origin.y, origin.z), (extent.x, extent.y, extent.z)
-    shader = with_frames(shader, counts)
+    shader = with_frames(shader, counts, ends)
     for key, values in (("MINIMUM", mins), ("SPAN", spans)):
         shader = shader.replace(key, ",".join(f"{value:.8f}" for value in values))
     stride = get(data, "vertex_rows_per_frame") / pos.blueprint_get_size_y()
@@ -292,13 +323,13 @@ return float3(MINIMUM)+float3(SPAN)*lerp(a,b,frac(t));
     graph.check()
 
 
-def import_atlas(path, pixels):
+def import_atlas(path, pixels, side):
     # 재임포트용 원본은 Saved에 보관하고 게임에서는 Content의 텍스처만 참조
     folder, name = path.rsplit("/", 1)
-    directory = Path(u.Paths.convert_relative_path_to_full(u.Paths.project_saved_dir())) / "MassAnimation"
+    directory = Path(u.Paths.convert_relative_path_to_full(u.Paths.project_saved_dir())) / "MassAnimation" / CAPTURE_ID
     directory.mkdir(parents=True, exist_ok=True)
     filename = directory / (name + ".tga")
-    header = struct.pack("<BBB5xHHHHBB", 0, 0, 2, 0, 0, SIDE, SIDE, 32, 0x28)
+    header = struct.pack("<BBB5xHHHHBB", 0, 0, 2, 0, 0, side, side, 32, 0x28)
     with filename.open("xb") as stream:
         stream.write(header)
         stream.write(pixels)
@@ -309,7 +340,7 @@ def import_atlas(path, pixels):
     set_fields(tex, srgb=False, compression_settings=u.TextureCompressionSettings.TC_BC7,
                mip_gen_settings=u.TextureMipGenSettings.TMGS_SIMPLE_AVERAGE, virtual_texture_streaming=False)
     finish()
-    if (tex.blueprint_get_size_x(), tex.blueprint_get_size_y()) != (SIDE, SIDE):
+    if (tex.blueprint_get_size_x(), tex.blueprint_get_size_y()) != (side, side):
         raise RuntimeError("프레임 아틀라스 크기 오류")
     save(tex)
     return tex
@@ -327,7 +358,25 @@ def byte(value):
     return max(0, min(255, round(255 * value)))
 
 
-def capture_poses(sm, paths, center, diameter):
+def atlas_texture(path, pages, side):
+    if len(pages) == 1:
+        return pages[0]
+    # Texture2DArray로 여러 페이지를 묶어 포즈 수가 늘어도 색상과 노멀 두 번만 샘플링
+    texture = create(path, u.Texture2DArray, u.Texture2DArrayFactory())
+    set_fields(texture, source_textures=pages, srgb=False, compression_settings=u.TextureCompressionSettings.TC_BC7,
+               mip_gen_settings=u.TextureMipGenSettings.TMGS_SIMPLE_AVERAGE)
+    finish()
+    size = texture.blueprint_get_built_texture_size()
+    if (size.x, size.y, size.z) != (side, side, len(pages)):
+        raise RuntimeError(f"텍스처 배열의 크기 또는 페이지 수 불일치 {path}")
+    save(texture)
+    return texture
+
+
+def capture_poses(sm, paths, center, args):
+    diameter, tile, side = args.diameter, args.tile, args.side
+    colors, normals_pages = [], []
+    total = sum(args.poses)
     actors = u.get_editor_subsystem(u.EditorActorSubsystem)
     actor = actors.spawn_actor_from_class(u.StaticMeshActor, u.Vector(), transient=True)
     mesh = actor.static_mesh_component
@@ -335,7 +384,7 @@ def capture_poses(sm, paths, center, diameter):
     mesh.set_static_mesh(sm)
     instances = [mesh.create_dynamic_material_instance(i) for i in range(sm.get_num_sections(0))]
     eye = actors.spawn_actor_from_class(u.SceneCapture2D, u.Vector(), transient=True)
-    rt = RENDER.create_render_target2d(world(), TILE, TILE, u.TextureRenderTargetFormat.RTF_RGBA16F)
+    rt = RENDER.create_render_target2d(world(), tile, tile, u.TextureRenderTargetFormat.RTF_RGBA16F)
     camera = set_fields(
         eye.capture_component2d, capture_every_frame=False, capture_on_movement=False,
         projection_type=u.CameraProjectionMode.ORTHOGRAPHIC, ortho_width=diameter, texture_target=rt,
@@ -351,19 +400,23 @@ def capture_poses(sm, paths, center, diameter):
 
     distance = 2 * diameter
     directions = list(views(center, distance))
-    color = bytearray(SIDE * SIDE * 4)
-    normal = bytearray((128, 128, 128, 255)) * (SIDE * SIDE)
     try:
         # 동작별 포즈를 일정한 재생 비율로 추출해 동일한 시점 순서로 배치
-        for clip, count in enumerate(POSES):
+        for clip, count in enumerate(args.poses):
             signatures = set()
             for j in range(count):
-                index = sum(POSES[:clip]) + j
+                index = sum(args.poses[:clip]) + j
+                page, slot = divmod(index, args.capacity)
+                if slot == 0:
+                    color = bytearray(side * side * 4)
+                    normal = bytearray((128, 128, 128, 255)) * (side * side)
+                # 반복 시 경계의 중복 포즈를 생략하고 단발·유지 시 마지막 원본 포즈까지 캡처
+                phase = j / (count if args.ends[clip] == "Loop" else count - 1)
                 for instance in instances:
                     instance.set_scalar_parameter_value("PreviewClip", clip)
-                    instance.set_scalar_parameter_value("PreviewPhase", j / count)
-                ox = index % FRAMES_X * COLS * TILE
-                oy = index // FRAMES_X * ROWS * TILE
+                    instance.set_scalar_parameter_value("PreviewPhase", phase)
+                ox = slot % args.across * COLS * tile
+                oy = slot // args.across * ROWS * tile
                 shape = []
                 for x, y, loc, rot in directions:
                     eye.set_actor_location_and_rotation(loc, rot, False, True)
@@ -375,31 +428,39 @@ def capture_poses(sm, paths, center, diameter):
                     for k, pixel in enumerate(depth):
                         if not 0 < pixel.r < distance + diameter:
                             continue
-                        dx, dy = k % TILE, k // TILE
-                        if dx in (0, TILE - 1) or dy in (0, TILE - 1):
-                            raise RuntimeError(f"포즈 {index} 경계 잘림. --diameter 또는 --center-z를 조절하세요.")
-                        offset = 4 * ((oy + y * TILE + dy) * SIDE + ox + x * TILE + dx)
+                        dx, dy = k % tile, k // tile
+                        if dx in (0, tile - 1) or dy in (0, tile - 1):
+                            raise RuntimeError(f"{args.keys[clip]} {j+1}/{count}포즈 경계 잘림. --diameter 또는 --center-z를 조절하세요.")
+                        offset = 4 * ((oy + y * tile + dy) * side + ox + x * tile + dx)
                         c, n = base[k], normals[k]
                         color[offset:offset + 4] = bytes((byte(c.b), byte(c.g), byte(c.r), 255))
                         normal[offset:offset + 4] = bytes((byte(.5 + .5*n.b), byte(.5 + .5*n.g), byte(.5 + .5*n.r), 255))
                         coverage += 1
                     if not coverage:
-                        raise RuntimeError(f"포즈 {index} 방향 {x}, {y} 캡처가 비었습니다.")
+                        raise RuntimeError(f"포즈 {index+1} 방향 {x}, {y} 캡처가 비었습니다.")
                     shape.append(coverage)
                 signatures.add(tuple(shape))
-                log(f"Pose {index + 1}/{sum(POSES)} clip={clip} pixels={min(shape)}..{max(shape)}")
+                bake.status(f"포즈 {index+1}/{total} · {args.keys[clip]} · 페이지 {page+1}/{args.pages}",
+                            0.18 + 0.70 * (index + 1) / total)
+                if slot + 1 == args.capacity or index + 1 == total:
+                    def output(key):
+                        return paths[key, page] if args.pages > 1 else paths[key]
+                    colors.append(import_atlas(output("color"), color, side))
+                    normals_pages.append(import_atlas(output("atlas"), normal, side))
+                    del color, normal
             # 모든 포즈의 방향별 면적이 같으면 정점 변형이 반영되지 않았을 가능성 검사
             if len(signatures) < 2:
-                raise RuntimeError(f"동작 {clip}의 실루엣이 바뀌지 않습니다. 원본 클립과 WPO 재질을 확인하세요.")
+                u.log_warning(f"동작 {args.keys[clip]}의 실루엣 변화가 없습니다. 정지 동작이 아니라면 WPO를 확인하세요.")
     finally:
         set_fields(camera, texture_target=None)
         actors.destroy_actor(eye)
         actors.destroy_actor(actor)
         RENDER.release_render_target2d(rt)
-    return import_atlas(paths["color"], color), import_atlas(paths["atlas"], normal)
+    return atlas_texture(paths["color"], colors, side), atlas_texture(paths["atlas"], normals_pages, side)
 
 
-def far_material(mat, color, normals, diameter):
+def far_material(mat, color, normals, args):
+    diameter = args.diameter
     set_fields(mat, blend_mode=u.BlendMode.BLEND_MASKED, two_sided=False, tangent_space_normal=False,
                opacity_mask_clip_value=.46, max_world_position_offset_displacement=diameter * 1.8)
     graph = Graph(mat)
@@ -428,22 +489,26 @@ sincos(pitch,sp,cp);
 float3 right=float3(sy,-cy,0);
 float3 up=float3(-cy*sp,-sy*sp,cp);
 
-float4 sizes=float4(SIZES);
-float4 starts=float4(STARTS);
-int clipIndex=clamp((int)round(Clip),0,3);
 float n=sizes[clipIndex];
-float frame=starts[clipIndex]+min(n-1,floor(saturate(Phase)*n));
-float2 block=float2(fmod(frame,BLOCKS),floor(frame/BLOCKS));
+float t=saturate(Phase);
+float frame=starts[clipIndex]+min(n-1,loops[clipIndex]!=0 ? floor(t*n) : round(t*(n-1)));
+float page=floor(frame/CAPACITY);
+float slot=frame-page*CAPACITY;
+float2 block=float2(fmod(slot,BLOCKS),floor(slot/BLOCKS));
 float2 local=(UV-0.5)*0.97;
-AtlasUV=(block*float2(COLS,ROWS)+cell+0.5+local)*SCALE;
+float2 coords=(block*float2(COLS,ROWS)+cell+0.5+local)*SCALE;
+AtlasUV=COORDS;
 float3 corner=100.0*(local.x*right-local.y*up);
 return lerp(corner,EyeOS,min(0.25,38.0/d))-VertexOS;
 """
-    for key, value in (("COLS", COLS), ("ROWS", ROWS), ("MID", MID), ("BLOCKS", FRAMES_X), ("SCALE", TILE / SIDE)):
+    for key, value in (("COLS", COLS), ("ROWS", ROWS), ("MID", MID), ("BLOCKS", args.across),
+                       ("SCALE", args.tile / args.side), ("CAPACITY", args.capacity)):
         shader = shader.replace(key, str(float(value)))
-    offset = graph.custom(-1740, -80, "AC | Animated impostor", with_frames(shader, POSES),
+    shader = shader.replace("COORDS", "float3(coords,page)" if args.pages > 1 else "coords")
+    channels = u.CustomMaterialOutputType
+    offset = graph.custom(-1740, -80, "AC | Animated impostor", with_frames(shader, args.poses, args.ends),
                           dict(EyeOS=eye, VertexOS=vert, UV=uv, **graph.animation(-2670, 315)),
-                          {"AtlasUV": u.CustomMaterialOutputType.CMOT_FLOAT2})
+                          {"AtlasUV": channels.CMOT_FLOAT3 if args.pages > 1 else channels.CMOT_FLOAT2})
     graph.output(graph.world_vector(offset, -350, 540, "return"), "WORLD_POSITION_OFFSET")
     coords = graph.link(offset, graph.node("VertexInterpolator", -1420, -380), pin="AtlasUV")
 
@@ -474,11 +539,19 @@ return lerp(corner,EyeOS,min(0.25,38.0/d))-VertexOS;
 def visuals(asset):
     config = get(asset, "config")
     traits = list(get(config, "traits"))
-    visual, = [t for t in traits if isinstance(t, u.MassMovableVisualizationTrait)]
+    visuals_found = [t for t in traits if isinstance(t, u.MassMovableVisualizationTrait)]
+    if len(visuals_found) != 1:
+        raise ValueError("기본 설정에 Movable Visualization Trait이 하나 있어야 합니다.")
+    if sum(isinstance(t, u.ACMassAnimationTrait) for t in traits) > 1:
+        raise ValueError("AC Mass Animation Trait이 중복된 설정입니다.")
+    visual = visuals_found[0]
     if not visual.get_path_name().startswith(asset.get_path_name() + ":"):
         raise ValueError("상위 설정에서 상속한 시각화 Trait은 직접 수정할 수 없습니다.")
     desc = get(visual, "static_mesh_instance_desc")
-    near, far = [m.copy() for m in get(desc, "meshes")]
+    meshes = get(desc, "meshes")
+    if len(meshes) != 2:
+        raise ValueError("근거리 메시와 원거리 평면이 있는 기본 설정을 지정하세요. 예시 DA_Mass_Manny")
+    near, far = [m.copy() for m in meshes]
     if (get(far, "mesh") != u.load_asset("/Engine/BasicShapes/Plane")
             or get(near, "max_lod_significance") != get(far, "min_lod_significance")):
         raise ValueError("연속된 두 LOD 구간과 원거리 평면이 필요합니다.")
@@ -501,10 +574,15 @@ def configure(args, paths, sm, mat, lengths, center):
         set_fields(config, traits=traits)
         set_fields(asset, config=config)
     trait, = [t for t in get(get(asset, "config"), "traits") if isinstance(t, u.ACMassAnimationTrait)]
-    # 서버와 표시 월드가 같은 시간 기준을 사용하도록 원본 클립 길이를 초 단위로 저장
+    # 검증된 키만 직렬화하여 클립 순서, 종료 방식과 재생 시간을 서버와 원격 월드에서 공유
     settings = get(trait, "settings")
-    settings.import_text("(Mode=Showcase)" if args.showcase else "(Mode=BySpeed)")
-    set_fields(settings, duration_seconds=u.Vector4(*lengths))
+    mode = "Showcase" if args.showcase else "BySpeed"
+    rows = [f'(Key="{key}",Seconds={seconds:.9f},End={end})'
+            for key, seconds, end in zip(args.keys, lengths, args.ends)]
+    settings.import_text(f'(Mode={mode},Clips=({",".join(rows)}))')
+    clips = get(settings, "clips")
+    if len(clips) != len(rows) or any(str(get(c, "key")).lower() != key.lower() for c, key in zip(clips, args.keys)):
+        raise RuntimeError("베이크 클립 목록 저장 실패. 에디터 모듈 버전을 확인하세요.")
     set_fields(trait, settings=settings)
     save(asset)
     log(f"Saved {asset.get_path_name()} {settings.export_text()}")
@@ -521,6 +599,9 @@ def build():
     master = require(args.master, u.Material)
     instances = [require(path, u.MaterialInstanceConstant) for path in args.instances]
     finish()
+    editor = u.get_editor_subsystem(u.SkeletalMeshEditorSubsystem)
+    if args.lod >= editor.get_lod_count(mesh) or editor.get_num_sections(mesh, args.lod) != len(instances):
+        raise ValueError("선택한 LOD 번호와 해당 LOD의 재질 슬롯 개수를 확인하세요.")
     # 에셋 생성 전 스켈레톤·재질 상속·샘플 간격의 호환성 검사
     if any(get(clip, "skeleton") != get(mesh, "skeleton") for clip in clips):
         raise ValueError("메시와 애니메이션의 스켈레톤이 다릅니다. 먼저 리타겟하세요.")
@@ -531,11 +612,25 @@ def build():
     lengths = [clip.get_play_length() for clip in clips]
     counts = [u.AnimationLibrary.get_num_frames(clip) for clip in clips]
     if any(count < 2 or abs(length * FPS - count) > .01 for length, count in zip(lengths, counts)):
-        raise ValueError("30fps 시퀀스 4개가 필요합니다.")
+        raise ValueError("모든 시퀀스가 두 프레임 이상이며 30fps여야 합니다.")
+    # AnimationLibrary의 프레임 수는 양 끝 키 사이의 간격 수
+    counts = [n if end == "Loop" else n + 1 for n, end in zip(counts, args.ends)]
+    if any(p > n for p, n in zip(args.poses, counts)):
+        raise ValueError("시퀀스 프레임 수보다 많은 포즈가 요청되었습니다.")
+    vertices = editor.get_num_verts(mesh, args.lod)
+    args.vat_width = next((w for w in (1024, 2048, 4096) if math.ceil(vertices / w) * sum(counts) <= 4096), None)
+    if not args.vat_width or vertices < 1:
+        raise ValueError("VAT 크기 초과 · 프레임 수가 적은 동작 또는 낮은 정점 수의 LOD를 지정하세요.")
+    summary = (f"{len(clips)}동작 · VAT {sum(counts)}프레임 · {sum(args.poses)}포즈 · "
+               f"{args.side}×{args.side} {args.pages}장 × 색상·노멀")
+    inputs = [args.config, args.mesh, args.master, *args.clips, *args.instances]
+    if not bake.begin(args, inputs, paths.values(), summary, __file__):
+        return
+    bake.status("VAT 변환 · " + summary, 0.1)
     center = u.Vector(0, 0, args.center_z)
     sm, data, pos, normals = create_vat(args, paths, mesh, clips, counts)
     near = duplicate(args.master, paths["near"])
-    near_material(near, data, pos, normals, counts)
+    near_material(near, data, pos, normals, counts, args.ends)
     save(near)
     for i, path in enumerate(args.instances):
         mi = duplicate(path, paths[i])
@@ -546,12 +641,15 @@ def build():
         sm.set_material(i, mi)
     finish()
     save(sm)
-    color, atlas = capture_poses(sm, paths, center, args.diameter)
+    color, atlas = capture_poses(sm, paths, center, args)
     far = create(paths["far"], u.Material, u.MaterialFactoryNew())
-    far_material(far, color, atlas, args.diameter)
+    bake.status("임포스터 재질 컴파일", 0.93)
+    far_material(far, color, atlas, args)
     save(far)
     configure(args, paths, sm, far, lengths, center)
+    commit_results()
+    bake.complete(paths["config"])
 
 
 if __name__ == "__main__":
-    build()
+    bake.run(build)
