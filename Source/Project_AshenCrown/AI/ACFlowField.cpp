@@ -14,7 +14,7 @@ AACFlowField::AACFlowField()
 {
     // 액터의 위치를 격자 원점으로 사용
     SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Root")));
-    PrimaryActorTick.bCanEverTick = false;
+    PrimaryActorTick.bCanEverTick = true;
 }
 
 void AACFlowField::BeginPlay()
@@ -24,6 +24,30 @@ void AACFlowField::BeginPlay()
     {
         Build();
     }
+}
+
+int32 AACFlowField::ReadGoalCell() const
+{
+    // 목표의 월드 위치를 기존 격자의 칸 번호로 변환
+    return IsValid(Goal.Get()) ? WorldToIndex(Goal->GetActorLocation()) : INDEX_NONE;
+}
+
+void AACFlowField::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (!HasAuthority() || GetNetMode() == NM_Client)
+    {
+        return;
+    }
+
+    // 같은 칸 안의 위치 변화는 무시
+    if (ReadGoalCell() != BuiltGoal)
+    {
+        Build();
+    }
+
+    // 현재 필드만 한 프레임 표시
+    DrawField();
 }
 
 int32 AACFlowField::Index(int32 X, int32 Y) const
@@ -57,6 +81,9 @@ void AACFlowField::Build()
 
     bReady = false;
     Origin = GetActorLocation();
+    // 실패한 칸도 기록해 같은 목표로 매 프레임 재시도하는 현상 방지
+    BuiltGoal = ReadGoalCell();
+    ++Revision;
     Cost.Init(0, Count);
     Integration.Init(INDEX_NONE, Count);
     Direction.Init(FVector::ZeroVector, Count);
@@ -98,13 +125,14 @@ void AACFlowField::Build()
             }
         }
     }
+    
+    // 이번 계산에 사용한 목표 칸
+    const int32 Target = BuiltGoal;
 
-    const int32 Target = IsValid(Goal.Get())
-        ? WorldToIndex(Goal->GetActorLocation()) : INDEX_NONE;
     if (Target == INDEX_NONE || Cost[Target] == 0)
     {
         UE_LOG(LogTemp, Warning, TEXT("[AC Flow] Invalid goal on %s"), *GetName());
-        DrawField();
+        // DrawField();
         return;
     }
 
@@ -209,9 +237,8 @@ void AACFlowField::Build()
     }
 
     bReady = true;
-    UE_LOG(LogTemp, Display, TEXT("[AC Flow] %s Goal=%d Reachable=%d/%d"),
-        *GetName(), Target, Reachable, Count);
-    DrawField();
+    UE_LOG(LogTemp, Display, TEXT("[AC Flow] %s Goal=%d Reachable=%d/%d"), *GetName(), Target, Reachable, Count);
+    // DrawField();
 }
 
 bool AACFlowField::Sample(const FVector& Feet, FVector& OutDirection, FVector& OutCenter) const
@@ -244,11 +271,10 @@ void AACFlowField::DrawField() const
         const FColor Color = Cost[I] == 0 ? FColor::Red
             : Integration[I] == INDEX_NONE ? FColor::Orange
             : Integration[I] == 0 ? FColor::Green : FColor::Cyan;
-        DrawDebugBox(GetWorld(), P, FVector(47.0, 47.0, 1.0), Color, false, 60.0f, 0, 1.0f);
+        DrawDebugBox(GetWorld(), P, FVector(47.0, 47.0, 1.0), Color, false, 0.0f, 0, 1.0f);
         if (!Direction[I].IsNearlyZero())
         {
-            DrawDebugDirectionalArrow(GetWorld(), P, P + Direction[I] * 38.0,
-                18.0f, Color, false, 60.0f, 0, 2.0f);
+            DrawDebugDirectionalArrow(GetWorld(), P, P + Direction[I] * 38.0,18.0f, Color, false, 0.0f, 0, 2.0f);
         }
     }
 #endif
