@@ -42,4 +42,9 @@ private:
 	
 	// 현재 경유점을 선택한 필드 버전
 	uint32 SeenRevision = 0;
+	
+	// 공격을 예약할 때 선택했던 상대만 타격
+	FTimerHandle HitTimer;
+	TWeakObjectPtr<AACUnitPawn> PendingVictim;
+	void ResolveTestHit();
 };

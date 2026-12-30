@@ -6,6 +6,7 @@
 #include "Components/CapsuleComponent.h"
 #include "DrawDebugHelpers.h"
 #include "GameFramework/FloatingPawnMovement.h"
+#include "GameFramework/Controller.h"
 #include "Kismet/GameplayStatics.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
@@ -101,7 +102,9 @@ void AACUnitPawn::Tick(float DeltaSeconds)
             30.0f, FColor::Yellow, false, -1.0f, 0, 3.0f);
     };
 
-    DrawMarker(*this, *Capsule.Get(), Faction == EACUnitFaction::Enemy ? FColor::Red : FColor::Blue);
+    // 살아 있는 유닛은 진영색, 사망한 유닛은 회색
+    const FColor TeamColor = Faction == EACUnitFaction::Enemy ? FColor::Red : FColor::Blue;
+    DrawMarker(*this, *Capsule.Get(), bIsAlive ? TeamColor : FColor(120, 120, 120));
     if (bMarkPlayer)
     {
         if (APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0))
@@ -148,4 +151,31 @@ bool AACUnitPawn::CanMeleeHit(const APawn* Target) const
     }
 #endif
     return !bBlocked;
+}
+
+void AACUnitPawn::TakeTestHit()
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(AC_AI_TestHit);
+    if (!HasAuthority() || !bIsAlive)
+    {
+        return;
+    }
+
+    // 두 번째 피격에서 사망
+    --HitsLeft;
+    UE_LOG(LogTemp, Display, TEXT("[AC Hit] %s left=%d"), *GetName(), HitsLeft);
+    if (HitsLeft > 0)
+    {
+        return;
+    }
+
+    // 사망한 액터를 남긴 채 추적·이동·충돌만 중단
+    bIsAlive = false;
+    if (AController* OwnerController = GetController())
+    {
+        OwnerController->UnPossess();
+    }
+    ConsumeMovementInputVector();
+    PawnMovement->StopMovementImmediately();
+    SetActorEnableCollision(false);
 }
