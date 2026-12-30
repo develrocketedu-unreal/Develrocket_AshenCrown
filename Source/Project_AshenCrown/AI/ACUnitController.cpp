@@ -37,6 +37,13 @@ void AACUnitController::OnPossess(APawn* InPawn)
     // 필드가 누락돼도 NavMesh 추적으로 넘어가지 않도록 먼저 분기
     if (Unit->UsesFlowField())
     {
+        // 필드가 먼저 갱신되도록 실행 순서 지정
+        SeenRevision = 0;
+        if (IsValid(Unit->GetFlowField()))
+        {
+            AddTickPrerequisiteActor(Unit->GetFlowField());
+        }
+        
         GetWorldTimerManager().ClearTimer(TargetSearchTimerHandle);
         StopMovement();
         Unit->ConsumeMovementInputVector();
@@ -102,9 +109,10 @@ void AACUnitController::UpdateTarget()
     APawn* CurrentTarget = Cast<APawn>(
         BlackboardComp->GetValueAsObject(ACUnitBlackboard::TargetActor));
 
-    // 더 가까운 상대가 나타나도 기존 타겟이 유효하면 유지
+    // 사거리와 벽 차단 여부 점검
     if (Unit->IsHostileTo(CurrentTarget))
     {
+        Unit->CanMeleeHit(CurrentTarget);
         return;
     }
 
@@ -156,6 +164,15 @@ APawn* AACUnitController::FindNearestTarget(const AACUnitPawn* Unit) const
 
 void AACUnitController::OnUnPossess()
 {
+    // 이전 필드와의 실행 순서 연결 해제
+    if (const AACUnitPawn* Unit = Cast<AACUnitPawn>(GetPawn()))
+    {
+        if (Unit->UsesFlowField() && IsValid(Unit->GetFlowField()))
+        {
+            RemoveTickPrerequisiteActor(Unit->GetFlowField());
+        }
+    }
+    
     // 다음 유닛 제어 전에 기존 탐색 타이머와 이동 요청, 타겟 정리
     GetWorldTimerManager().ClearTimer(TargetSearchTimerHandle);
     StopMovement();
@@ -194,6 +211,14 @@ void AACUnitController::Tick(float DeltaSeconds)
     };
 
     AACFlowField* Field = Unit->GetFlowField();
+    
+    // 경로가 바뀌면 이전 경유점과 이동 관성 폐기
+    if (IsValid(Field) && SeenRevision != Field->GetRevision())
+    {
+        Halt();
+        SeenRevision = Field->GetRevision();
+    }
+    
     const FVector Feet = Unit->GetNavAgentLocation();
     FVector Direction, CellCenter;
     if (!Unit->IsAlive() || !IsValid(Field) || !Field->Sample(Feet, Direction, CellCenter))
