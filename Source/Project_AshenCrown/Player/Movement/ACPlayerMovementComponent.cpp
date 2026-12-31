@@ -2,6 +2,7 @@
 
 #include "AbilitySystem/ACAbilitySystemComponent.h"
 #include "AbilitySystem/Tags/ACGameplayTags.h"
+#include "Net/UnrealNetwork.h"
 #include "Player/ACPlayerCharacter.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
@@ -15,7 +16,7 @@ namespace
 		virtual void Clear() override
 		{
 			FSavedMove_Character::Clear();
-			bSavedWantsToSprint = false;
+			bSavedWantsToWalk = false;
 		}
 
 		virtual void SetMoveFor(
@@ -27,16 +28,16 @@ namespace
 		{
 			FSavedMove_Character::SetMoveFor(Character, InDeltaTime, NewAcceleration, ClientData);
 			const auto* Movement = CastChecked<UACPlayerMovementComponent>(Character->GetCharacterMovement());
-			bSavedWantsToSprint = Movement->WantsToSprint();
+			bSavedWantsToWalk = Movement->WantsToWalk();
 		}
 
 		virtual uint8 GetCompressedFlags() const override
 		{
-			return FSavedMove_Character::GetCompressedFlags() | (bSavedWantsToSprint ? FLAG_Custom_0 : 0);
+			return FSavedMove_Character::GetCompressedFlags() | (bSavedWantsToWalk ? FLAG_Custom_0 : 0);
 		}
 
 	private:
-		bool bSavedWantsToSprint = false;
+		bool bSavedWantsToWalk = false;
 	};
 
 	class FACClientPredictionData : public FNetworkPredictionData_Client_Character
@@ -52,6 +53,22 @@ namespace
 }
 
 
+UACPlayerMovementComponent::UACPlayerMovementComponent(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+{
+	SetIsReplicatedByDefault(true);
+}
+
+
+void UACPlayerMovementComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+
+	// 소유 클라이언트는 로컬 입력과 SavedMove를 사용하므로 서버 값으로 덮어쓰지 않음
+	DOREPLIFETIME_CONDITION(UACPlayerMovementComponent, bWantsToWalk, COND_SimulatedOnly);
+}
+
+
 UACAbilitySystemComponent* UACPlayerMovementComponent::GetPlayerASC() const
 {
 	const AACPlayerCharacter* Character = Cast<AACPlayerCharacter>(GetCharacterOwner());
@@ -59,15 +76,23 @@ UACAbilitySystemComponent* UACPlayerMovementComponent::GetPlayerASC() const
 }
 
 
-void UACPlayerMovementComponent::SetWantsToSprint(bool bNewWantsToSprint)
+void UACPlayerMovementComponent::SetWantsToWalk(bool bNewWantsToWalk)
 {
-	TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.Player.Sprint.Input");
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.Player.Walk.Input");
 
-	bWantsToSprint = bNewWantsToSprint;
-	if (!bWantsToSprint)
+	// 걷기 시작 시 즉시 태그 회수, 해제 후에는 실제 가속을 확인하고 재부여
+	bWantsToWalk = bNewWantsToWalk;
+	if (bWantsToWalk)
 	{
 		SetSprintTagOwner(nullptr);
 	}
+}
+
+
+void UACPlayerMovementComponent::ResetGaitInput()
+{
+	bWantsToWalk = false;
+	SetSprintTagOwner(nullptr);
 }
 
 
@@ -91,11 +116,8 @@ UACPlayerMovementComponent::EGroundGait UACPlayerMovementComponent::GetGroundGai
 		return EGroundGait::Walk;
 	}
 
-	// 서버와 소유 클라이언트는 입력을, 다른 클라이언트는 서버가 보낸 결과를 사용
-	const bool bSprintRequested = CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy
-		? ASC->HasMatchingGameplayTag(ACGameplayTags::State_Sprinting)
-		: bWantsToSprint;
-	if (!bSprintRequested || ASC->HasMatchingGameplayTag(ACGameplayTags::State_Sliding) ||
+	// 출발 모션은 가속 후에 부여되는 State.Sprinting보다 먼저 결정
+	if (bWantsToWalk || ASC->HasMatchingGameplayTag(ACGameplayTags::State_Sliding) ||
 		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Guarding) ||
 		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Parrying) ||
 		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Aiming))
@@ -113,7 +135,7 @@ bool UACPlayerMovementComponent::IsSprintActive() const
 }
 
 
-// 제자리 Shift, 벽에 막힌 상태, 공중 및 회피 동작은 실제 달리기에서 제외
+// 제자리, 벽에 막힌 상태, 공중 및 회피 동작은 실제 달리기에서 제외
 bool UACPlayerMovementComponent::IsSprinting() const
 {
 	return Velocity.SizeSquared2D() > FMath::Square(MaxWalkSpeed) && IsSprintActive();
@@ -223,15 +245,15 @@ FNetworkPredictionData_Client* UACPlayerMovementComponent::GetPredictionData_Cli
 void UACPlayerMovementComponent::UpdateFromCompressedFlags(uint8 Flags)
 {
 	Super::UpdateFromCompressedFlags(Flags);
-	bWantsToSprint = (Flags & FSavedMove_Character::FLAG_Custom_0) != 0;
+	bWantsToWalk = (Flags & FSavedMove_Character::FLAG_Custom_0) != 0;
 }
 
 
 bool UACPlayerMovementComponent::ClientUpdatePositionAfterServerUpdate()
 {
 	// 마지막 재생 프레임 이후에 발생한 입력 또는 해제 보존
-	const bool bCurrentInput = bWantsToSprint;
+	const bool bCurrentInput = bWantsToWalk;
 	const bool bReplayed = Super::ClientUpdatePositionAfterServerUpdate();
-	bWantsToSprint = bCurrentInput;
+	bWantsToWalk = bCurrentInput;
 	return bReplayed;
 }

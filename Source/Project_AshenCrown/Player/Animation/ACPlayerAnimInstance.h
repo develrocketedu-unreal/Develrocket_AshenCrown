@@ -42,7 +42,7 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Transient, Category = "AC|Locomotion")
 	bool bStopMove = false;
 
-	// Shift와 이동 키를 함께 놓았을 때 달리기 정지 동작을 선택할 유예 시간
+	// 감속 중에도 직전 달리기 기록으로 정지 동작을 선택할 유예 시간
 	UPROPERTY(BlueprintReadOnly, Transient, Category = "AC|Locomotion", meta = (Units = "s"))
 	float RunMemory = 0.0f;
 };

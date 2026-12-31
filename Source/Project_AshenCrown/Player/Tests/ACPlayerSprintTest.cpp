@@ -75,25 +75,57 @@ bool FACPlayerSprintTest::RunTest(const FString& Parameters)
 	};
 	auto TagCount = [&]() { return ASC->GetTagCount(ACGameplayTags::State_Sprinting); };
 
+	TestFalse(TEXT("No walk input at spawn"), Movement->WantsToWalk());
+	TestEqual(TEXT("Default run speed"), Movement->GetMaxSpeed(), 425.0f);
+	TestEqual(TEXT("Walk speed"), Movement->MaxWalkSpeed, 166.0f);
+
 	// 키를 누른 프레임과 놓은 프레임이 같은 이동으로 병합되지 않도록 확인
 	auto* Prediction = static_cast<FNetworkPredictionData_Client_Character*>(Movement->GetPredictionData_Client());
-	FSavedMovePtr Walk = Prediction->AllocateNewMove();
-	Walk->SetMoveFor(Player, Step, FVector::ForwardVector, *Prediction);
-	Movement->SetWantsToSprint(true);
 	FSavedMovePtr Run = Prediction->AllocateNewMove();
 	Run->SetMoveFor(Player, Step, FVector::ForwardVector, *Prediction);
-	TestTrue(TEXT("Sprint input saved"), (Run->GetCompressedFlags() & FSavedMove_Character::FLAG_Custom_0) != 0);
-	TestFalse(TEXT("Keep sprint transition"), Walk->CanCombineWith(Run, Player, 0.125f));
-	Run->Clear();
-	TestEqual(TEXT("Pooled move resets input"), Run->GetCompressedFlags(), Walk->GetCompressedFlags());
+	Movement->SetWantsToWalk(true);
+	FSavedMovePtr Walk = Prediction->AllocateNewMove();
+	Walk->SetMoveFor(Player, Step, FVector::ForwardVector, *Prediction);
+	TestFalse(TEXT("Default run uses no walk flag"), (Run->GetCompressedFlags() & FSavedMove_Character::FLAG_Custom_0) != 0);
+	TestTrue(TEXT("Walk input saved"), (Walk->GetCompressedFlags() & FSavedMove_Character::FLAG_Custom_0) != 0);
+	TestFalse(TEXT("Keep Shift press"), Run->CanCombineWith(Walk, Player, 0.125f));
+	TestFalse(TEXT("Keep Shift release"), Walk->CanCombineWith(Run, Player, 0.125f));
+	Walk->Clear();
+	TestEqual(TEXT("Pooled move resets input"), Walk->GetCompressedFlags(), Run->GetCompressedFlags());
 
+	// Shift를 먼저 누른 채 출발하면 가속 전부터 걷기로 판정
 	Advance(3, false);
 	TestEqual(TEXT("Holding Shift while idle"), TagCount(), 0);
+	TestFalse(TEXT("Walk start with Shift held"), Movement->IsSprintActive());
+	Advance(30, true);
+	TestTrue(TEXT("Holding Shift caps speed at walk"), FMath::IsNearlyEqual(Movement->Velocity.Size2D(), 166.0, 0.1));
+	TestEqual(TEXT("Walking has no sprint tag"), TagCount(), 0);
+	Advance(30, false);
+	Movement->SetWantsToWalk(false);
+	TestEqual(TEXT("Releasing Shift while idle adds no tag"), TagCount(), 0);
 	Advance(1, true);
 	TestTrue(TEXT("Run start before full speed"), Movement->IsSprintActive() && !Movement->IsSprinting());
 	Advance(30, true);
 	TestEqual(TEXT("Sustained sprint adds one tag"), TagCount(), 1);
-	TestTrue(TEXT("Faster than walking"), Movement->Velocity.Size2D() > Movement->MaxWalkSpeed);
+	TestTrue(TEXT("Running reaches full speed"), FMath::IsNearlyEqual(Movement->Velocity.Size2D(), 425.0, 0.1));
+
+	// 이동 중 Shift 전환과 상태 제한 해제 이후의 입력 유지 확인
+	Movement->SetWantsToWalk(true);
+	TestEqual(TEXT("Shift immediately removes sprint tag"), TagCount(), 0);
+	Advance(30, true);
+	TestTrue(TEXT("Run slows to walk"), FMath::IsNearlyEqual(Movement->Velocity.Size2D(), 166.0, 0.1));
+	ASC->AddLooseGameplayTag(ACGameplayTags::State_Guarding);
+	Advance(2, true);
+	ASC->RemoveLooseGameplayTag(ACGameplayTags::State_Guarding);
+	TestTrue(TEXT("Guard preserves Shift input"), Movement->WantsToWalk());
+	Movement->SetMovementMode(MOVE_Falling);
+	Movement->SetMovementMode(MOVE_Walking);
+	Advance(20, true);
+	TestFalse(TEXT("Stay walking after guard and landing"), Movement->IsSprintActive());
+	Movement->SetWantsToWalk(false);
+	TestEqual(TEXT("Wait for acceleration before tagging"), TagCount(), 0);
+	Advance(30, true);
+	TestEqual(TEXT("Release Shift while moving resumes run"), TagCount(), 1);
 
 	const FGameplayTag Blockers[] = {
 		ACGameplayTags::State_Guarding, ACGameplayTags::State_Parrying, ACGameplayTags::State_Aiming,
@@ -109,7 +141,7 @@ bool FACPlayerSprintTest::RunTest(const FString& Parameters)
 		TestEqual(*Blocker.ToString(), TagCount(), 0);
 		ASC->RemoveLooseGameplayTag(Blocker);
 		Advance(20, true);
-		TestEqual(TEXT("Resume with Shift held"), TagCount(), 1);
+		TestEqual(TEXT("Resume without Shift"), TagCount(), 1);
 	}
 
 	Movement->SetMovementMode(MOVE_Falling);
@@ -118,23 +150,28 @@ bool FACPlayerSprintTest::RunTest(const FString& Parameters)
 	Advance(20, true);
 	TestEqual(TEXT("Resume on landing"), TagCount(), 1);
 	Advance(30, false);
-	TestEqual(TEXT("Stopping without releasing Shift"), TagCount(), 0);
+	TestEqual(TEXT("Stopping a default run"), TagCount(), 0);
 	Advance(30, true);
 
 	// 다른 시스템에서 같은 태그를 부여했어도 이동 컴포넌트가 더한 수량만 회수
 	ASC->AddLooseGameplayTag(ACGameplayTags::State_Sprinting, 1, EGameplayTagReplicationState::SimulatedTagOnly);
-	Movement->SetWantsToSprint(false);
+	Movement->SetWantsToWalk(true);
 	TestEqual(TEXT("Keep the external tag"), TagCount(), 1);
 	TestEqual(TEXT("Walk speed restored"), Movement->GetMaxSpeed(), Movement->MaxWalkSpeed);
 	ASC->RemoveLooseGameplayTag(ACGameplayTags::State_Sprinting, 1, EGameplayTagReplicationState::SimulatedTagOnly);
 	TestEqual(TEXT("No remaining tag"), TagCount(), 0);
 
-	Movement->SetWantsToSprint(true);
+	Movement->SetWantsToWalk(false);
 	Advance(30, true);
 	TestEqual(TEXT("Sprint before unpossess"), TagCount(), 1);
 	Player->SetPlayerState(nullptr);
-	TestFalse(TEXT("No stale input"), Movement->WantsToSprint());
 	TestEqual(TEXT("No stale tag on PlayerState"), TagCount(), 0);
+	Player->SetPlayerState(State);
+	Movement->SetWantsToWalk(true);
+	Player->SetPlayerState(nullptr);
+	TestFalse(TEXT("No stale walk input"), Movement->WantsToWalk());
+	Player->SetPlayerState(State);
+	TestTrue(TEXT("Run by default after repossession"), Movement->IsSprintActive());
 	return true;
 }
 

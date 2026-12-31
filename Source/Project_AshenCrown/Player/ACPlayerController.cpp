@@ -111,7 +111,7 @@ void AACPlayerController::BindAbilityInputs(
         const UInputAction* Action = Binding.InputAction.Get();
         const FGameplayTag Tag = Binding.InputTag;
 
-        // 이전 입력 설정이 남아 있어도 달리기는 캐릭터에서 한 번만 바인딩
+        // 이전 입력 설정이 남아 있어도 Shift는 캐릭터에서 한 번만 바인딩
         if (Tag == ACGameplayTags::Input_Sprint)
         {
             continue;

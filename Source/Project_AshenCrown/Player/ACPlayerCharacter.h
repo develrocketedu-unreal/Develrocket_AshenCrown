@@ -37,9 +37,9 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AC|Input")
 	TObjectPtr<UInputAction> JumpAction;
 
-	// 달리기 입력은 캐릭터 이동 예측에 포함
+	// 기본 이동은 달리기, 입력을 유지하는 동안만 걷기
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AC|Input")
-	TObjectPtr<UInputAction> SprintAction;
+	TObjectPtr<UInputAction> WalkAction;
 
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
@@ -59,6 +59,6 @@ private:
 	void MouseLook(const FInputActionValue& Value);
 
 	// 키 해제와 트리거 취소에 동일한 종료 처리 적용
-	void StartSprint();
-	void StopSprint();
+	void StartWalk();
+	void StopWalk();
 };

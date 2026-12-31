@@ -33,7 +33,7 @@ class PROJECT_ASHENCROWN_API AACPlayerController
 	GENERATED_BODY()
 
 public:
-	// 캐릭터에 SprintAction을 지정하기 전까지 기존 컨트롤러 설정 재사용
+	// 캐릭터의 WalkAction이 비어 있을 때 이전 Input.Sprint 매핑 재사용
 	const UInputAction* GetLegacySprintAction() const;
 
 protected:
