@@ -21,11 +21,11 @@ namespace
 	using EStage = EACMassFlowStage;
 
 	// ACFlowField의 통행 검사와 같은 캡슐 기준
-	constexpr float MaxRadius = 44.f;
+	constexpr float MaxFlowAgentRadius = 44.f;
 
 	bool IsOpen(const UWorld& World, const FVector2D& A, const FVector2D& B, double FloorZ)
 	{
-		const FCollisionShape Capsule = FCollisionShape::MakeCapsule(MaxRadius, 96.f);
+		const FCollisionShape Capsule = FCollisionShape::MakeCapsule(MaxFlowAgentRadius, 96.f);
 		return !World.SweepTestByObjectType(FVector(A, FloorZ + 97.), FVector(B, FloorZ + 97.), FQuat::Identity, FCollisionObjectQueryParams(ECC_WorldStatic), Capsule);
 	}
 
@@ -231,7 +231,7 @@ void UACMassFlowMovementProcessor::Execute(FMassEntityManager& EntityManager, FM
 				const FVector Start = Transform.GetLocation();
 				State.Slot = FVector2D(Start) + FormationOffset;
 				State.Lane = FindOrBuildLane(*World, Start);
-				if (Stats.CollisionRadius <= 0.f || Stats.CollisionRadius > MaxRadius || FMath::Abs(Start.Z - Destination.Z) > 1. ||
+				if (Stats.CollisionRadius <= 0.f || Stats.CollisionRadius > MaxFlowAgentRadius || FMath::Abs(Start.Z - Destination.Z) > 1. ||
 					State.Lane == INDEX_NONE || Start.Y > Lanes[State.Lane][0].Y || State.Slot.Y < Lanes[State.Lane].Last().Y ||
 					!IsOpen(*World, FVector2D(Start), Lanes[State.Lane][0], Start.Z) || !IsOpen(*World, Lanes[State.Lane].Last(), State.Slot, Start.Z))
 				{

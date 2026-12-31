@@ -43,6 +43,7 @@ void UACMassStatTrait::BuildTemplate(FMassEntityTemplateBuildContext& BuildConte
 		BuildContext.AddConstSharedFragment(FConstSharedStruct::Make<FACMassStatParameters>());
 		BuildContext.AddFragment<FACMassCombatFragment>();
 		BuildContext.AddFragment<FACMassHealthFragment>();
+		BuildContext.AddFragment<FACMassAIFragment>();
 		return;
 	}
 
@@ -74,6 +75,7 @@ void UACMassStatTrait::BuildTemplate(FMassEntityTemplateBuildContext& BuildConte
 	if (!World.IsNetMode(NM_Client))
 	{
 		BuildContext.AddFragment_GetRef<FACMassHealthFragment>().Health = Row->MaxHealth;
+		BuildContext.AddFragment_GetRef<FACMassAIFragment>().UnitState = Row->UnitState;
 	}
 }
 

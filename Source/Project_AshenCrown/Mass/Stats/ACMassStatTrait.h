@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataTable.h"
+#include "Mass/AI/ACMassAIFragment.h"
 #include "MassEntityTraitBase.h"
 #include "MassEntityTypes.h"
 #include "ACMassStatTrait.generated.h"
@@ -36,6 +37,10 @@ struct PROJECT_ASHENCROWN_API FACMassStatRow : public FTableRowBase
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stats", meta = (ClampMin = "0"))
 	int32 ExpReward = 0;
+
+	/** 생성 시 각 엔티티의 FACMassAIFragment에 복사할 초기 행동 상태 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "AI")
+	EACUnitState UnitState = EACUnitState::March;
 
 	const TCHAR* GetInvalidField() const;
 

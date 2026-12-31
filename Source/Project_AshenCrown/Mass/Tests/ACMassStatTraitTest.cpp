@@ -26,8 +26,10 @@ bool FACMassStatSpawnTest::RunTest(const FString& Parameters)
 	FACMassStatRow Row;
 	Row.MaxHealth = 375.f;
 	Row.AttackPower = 23.f;
+	Row.UnitState = EACUnitState::Chase;
 	Table->AddRow(TEXT("First"), Row);
 	Row.MaxHealth = 750.f;
+	Row.UnitState = EACUnitState::March;
 	Table->AddRow(TEXT("Second"), Row);
 
 	auto MakeConfig = [Table](FName Name)
@@ -59,7 +61,7 @@ bool FACMassStatSpawnTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Selected row attack power"), Shared->Stats.AttackPower, 23.f);
 	TestEqual(TEXT("Selected row max health"), Shared->Stats.MaxHealth, 375.f);
 
-	// 여러 청크에 걸쳐 같은 기본값을 공유하고 현재 체력은 개체별로 복사되는지 확인
+	// 여러 청크에 걸쳐 기본 스탯을 공유하고 체력과 행동 상태는 개체별로 초기화되는지 확인
 	for (const FMassEntityHandle Entity : Group)
 	{
 		const auto* Health = Manager.GetFragmentDataPtr<FACMassHealthFragment>(Entity);
@@ -68,7 +70,25 @@ bool FACMassStatSpawnTest::RunTest(const FString& Parameters)
 			AddError(TEXT("Missing health, incorrect initial value or unshared stats"));
 			return false;
 		}
+		const auto* AI = Manager.GetFragmentDataPtr<FACMassAIFragment>(Entity);
+		if (!AI || AI->UnitState != EACUnitState::Chase || AI->Target.IsSet() || AI->bAttackPending
+			|| AI->NextSearchTime != 0.0 || AI->NextAttackTime != 0.0 || AI->HitTime != 0.0)
+		{
+			AddError(TEXT("Missing AI fragment or incorrect initial AI state"));
+			return false;
+		}
 	}
+	auto& FirstAI = Manager.GetFragmentDataChecked<FACMassAIFragment>(Group[0]);
+	FirstAI.UnitState = EACUnitState::Attack;
+	FirstAI.Target = Other[0];
+	FirstAI.bAttackPending = true;
+	const auto& NeighborAI = Manager.GetFragmentDataChecked<FACMassAIFragment>(Group[1]);
+	TestEqual(TEXT("Independent current state"), NeighborAI.UnitState, EACUnitState::Chase);
+	TestFalse(TEXT("Independent target"), NeighborAI.Target.IsSet());
+	TestFalse(TEXT("Independent pending attack"), NeighborAI.bAttackPending);
+	TestEqual(TEXT("Unchanged shared initial state"), Shared->Stats.UnitState, EACUnitState::Chase);
+	TestEqual(TEXT("Different row initial state"), Manager.GetFragmentDataChecked<FACMassAIFragment>(Other[0]).UnitState, EACUnitState::March);
+
 	Manager.GetFragmentDataChecked<FACMassHealthFragment>(Group[0]).Health = 1.f;
 	TestEqual(TEXT("Independent current health"), Manager.GetFragmentDataChecked<FACMassHealthFragment>(Group[1]).Health, 375.f);
 	TestEqual(TEXT("Unchanged shared maximum"), Shared->Stats.MaxHealth, 375.f);
@@ -126,6 +146,7 @@ bool FACMassStatRowTest::RunTest(const FString& Parameters)
 {
 	FACMassStatRow Row;
 	TestNull(TEXT("Valid defaults"), Row.GetInvalidField());
+	TestEqual(TEXT("Default initial state"), Row.UnitState, EACUnitState::March);
 	Row.MaxHealth = 0.f;
 	TestNotNull(TEXT("Reject zero maximum health"), Row.GetInvalidField());
 	Row.MaxHealth = 1.f;
