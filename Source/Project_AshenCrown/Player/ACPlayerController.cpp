@@ -1,6 +1,7 @@
 ﻿#include "Player/ACPlayerController.h"
 
 #include "AbilitySystem/ACAbilitySystemComponent.h"
+#include "AbilitySystem/Tags/ACGameplayTags.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "EnhancedPlayerInput.h"
@@ -79,6 +80,19 @@ void AACPlayerController::SetupInputComponent()
 }
 
 
+const UInputAction* AACPlayerController::GetLegacySprintAction() const
+{
+    const FACAbilityInputBinding* Binding = AbilityInputBindings.FindByPredicate(
+        [](const FACAbilityInputBinding& Entry)
+        {
+            return Entry.InputTag == ACGameplayTags::Input_Sprint;
+        }
+    );
+
+    return Binding ? Binding->InputAction.Get() : nullptr;
+}
+
+
 // 어빌리티 입력 액션과 Gameplay Tag 연결
 void AACPlayerController::BindAbilityInputs(
     UEnhancedInputComponent* Input
@@ -96,6 +110,12 @@ void AACPlayerController::BindAbilityInputs(
     {
         const UInputAction* Action = Binding.InputAction.Get();
         const FGameplayTag Tag = Binding.InputTag;
+
+        // 이전 입력 설정이 남아 있어도 Shift는 캐릭터에서 한 번만 바인딩
+        if (Tag == ACGameplayTags::Input_Sprint)
+        {
+            continue;
+        }
 
         // 버튼 입력 및 Input 하위 태그만 연결
         if (!IsValid(Action) ||

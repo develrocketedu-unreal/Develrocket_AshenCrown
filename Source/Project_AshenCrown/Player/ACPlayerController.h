@@ -32,6 +32,10 @@ class PROJECT_ASHENCROWN_API AACPlayerController
 {
 	GENERATED_BODY()
 
+public:
+	// 캐릭터의 WalkAction이 비어 있을 때 이전 Input.Sprint 매핑 재사용
+	const UInputAction* GetLegacySprintAction() const;
+
 protected:
 	// 로컬 플레이어의 공통 이동 및 전투 입력 매핑
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AC|Input")
