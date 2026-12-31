@@ -3,38 +3,235 @@
 #include "AbilitySystem/ACAbilitySystemComponent.h"
 #include "AbilitySystem/Tags/ACGameplayTags.h"
 #include "Player/ACPlayerCharacter.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 
-float UACPlayerMovementComponent::GetMaxSpeed() const
+namespace
 {
-	const float BaseSpeed = Super::GetMaxSpeed();
-
-	// 수영, 비행 및 커스텀 이동 모드의 기본 속도 정책 유지
-	if (!IsMovingOnGround() && !IsFalling())
+	// 기본 SavedMove가 압축 플래그를 비교하므로 Shift 전후의 이동은 병합되지 않음
+	class FACSavedMove : public FSavedMove_Character
 	{
-		return BaseSpeed;
-	}
+	public:
+		virtual void Clear() override
+		{
+			FSavedMove_Character::Clear();
+			bSavedWantsToSprint = false;
+		}
 
+		virtual void SetMoveFor(
+			ACharacter* Character,
+			float InDeltaTime,
+			const FVector& NewAcceleration,
+			FNetworkPredictionData_Client_Character& ClientData
+		) override
+		{
+			FSavedMove_Character::SetMoveFor(Character, InDeltaTime, NewAcceleration, ClientData);
+			const auto* Movement = CastChecked<UACPlayerMovementComponent>(Character->GetCharacterMovement());
+			bSavedWantsToSprint = Movement->WantsToSprint();
+		}
+
+		virtual uint8 GetCompressedFlags() const override
+		{
+			return FSavedMove_Character::GetCompressedFlags() | (bSavedWantsToSprint ? FLAG_Custom_0 : 0);
+		}
+
+	private:
+		bool bSavedWantsToSprint = false;
+	};
+
+	class FACClientPredictionData : public FNetworkPredictionData_Client_Character
+	{
+	public:
+		using FNetworkPredictionData_Client_Character::FNetworkPredictionData_Client_Character;
+
+		virtual FSavedMovePtr AllocateNewMove() override
+		{
+			return MakeShared<FACSavedMove>();
+		}
+	};
+}
+
+
+UACAbilitySystemComponent* UACPlayerMovementComponent::GetPlayerASC() const
+{
 	const AACPlayerCharacter* Character = Cast<AACPlayerCharacter>(GetCharacterOwner());
-	const UACAbilitySystemComponent* ASC =
-		IsValid(Character) ? Character->GetACAbilitySystemComponent() : nullptr;
+	return IsValid(Character) ? Character->GetACAbilitySystemComponent() : nullptr;
+}
 
+
+void UACPlayerMovementComponent::SetWantsToSprint(bool bNewWantsToSprint)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.Player.Sprint.Input");
+
+	bWantsToSprint = bNewWantsToSprint;
+	if (!bWantsToSprint)
+	{
+		SetSprintTagOwner(nullptr);
+	}
+}
+
+
+// 속도 제한과 애니메이션이 동일한 조건으로 이동 방식을 선택
+UACPlayerMovementComponent::EGroundGait UACPlayerMovementComponent::GetGroundGait() const
+{
+	const UACAbilitySystemComponent* ASC = GetPlayerASC();
 	if (!IsValid(ASC))
 	{
-		return BaseSpeed;
+		return EGroundGait::Walk;
 	}
 
 	if (ASC->HasMatchingGameplayTag(ACGameplayTags::State_Downed) ||
 		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Dead))
 	{
-		return 0.0f;
+		return EGroundGait::Blocked;
 	}
 
-	// 달리기 종료 시 기본값을 다시 쓰지 않고 현재 이동 모드의 속도로 복귀
-	if (!IsCrouching() && ASC->HasMatchingGameplayTag(ACGameplayTags::State_Sprinting))
+	if (!IsMovingOnGround() || IsCrouching())
 	{
-		return SprintSpeed;
+		return EGroundGait::Walk;
 	}
 
-	return BaseSpeed;
+	// 서버와 소유 클라이언트는 입력을, 다른 클라이언트는 서버가 보낸 결과를 사용
+	const bool bSprintRequested = CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy
+		? ASC->HasMatchingGameplayTag(ACGameplayTags::State_Sprinting)
+		: bWantsToSprint;
+	if (!bSprintRequested || ASC->HasMatchingGameplayTag(ACGameplayTags::State_Sliding) ||
+		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Guarding) ||
+		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Parrying) ||
+		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Aiming))
+	{
+		return EGroundGait::Walk;
+	}
+
+	return EGroundGait::Sprint;
+}
+
+
+bool UACPlayerMovementComponent::IsSprintActive() const
+{
+	return GetGroundGait() == EGroundGait::Sprint;
+}
+
+
+// 제자리 Shift, 벽에 막힌 상태, 공중 및 회피 동작은 실제 달리기에서 제외
+bool UACPlayerMovementComponent::IsSprinting() const
+{
+	return Velocity.SizeSquared2D() > FMath::Square(MaxWalkSpeed) && IsSprintActive();
+}
+
+
+float UACPlayerMovementComponent::GetMaxSpeed() const
+{
+	// 수영, 비행 및 커스텀 이동 모드의 기본 속도 정책 유지
+	if (!IsMovingOnGround() && !IsFalling())
+	{
+		return Super::GetMaxSpeed();
+	}
+
+	switch (GetGroundGait())
+	{
+	case EGroundGait::Blocked:
+		return 0.0f;
+	case EGroundGait::Sprint:
+		return SprintSpeed;
+	default:
+		return Super::GetMaxSpeed();
+	}
+}
+
+
+void UACPlayerMovementComponent::SetSprintTagOwner(UACAbilitySystemComponent* NewOwner)
+{
+	UACAbilitySystemComponent* PreviousOwner = SprintTagOwner.Get();
+	if (PreviousOwner == NewOwner)
+	{
+		return;
+	}
+
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.Player.Sprint.UpdateTag");
+
+	// 소유 클라이언트는 이동 결과로 직접 예측하고 서버는 다른 플레이어에게만 전파
+	const EGameplayTagReplicationState Replication = GetOwner()->HasAuthority()
+		? EGameplayTagReplicationState::SimulatedTagOnly
+		: EGameplayTagReplicationState::None;
+
+	SprintTagOwner = NewOwner;
+	if (PreviousOwner)
+	{
+		PreviousOwner->RemoveLooseGameplayTag(ACGameplayTags::State_Sprinting, 1, Replication);
+	}
+	if (NewOwner)
+	{
+		NewOwner->AddLooseGameplayTag(ACGameplayTags::State_Sprinting, 1, Replication);
+	}
+}
+
+
+void UACPlayerMovementComponent::OnMovementUpdated(
+	float DeltaSeconds,
+	const FVector& OldLocation,
+	const FVector& OldVelocity
+)
+{
+	Super::OnMovementUpdated(DeltaSeconds, OldLocation, OldVelocity);
+
+	// 원격 캐릭터와 위치 보정 중 재생되는 과거 이동은 태그 변경 대상에서 제외
+	if (!CharacterOwner || CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy || CharacterOwner->bClientUpdating)
+	{
+		return;
+	}
+
+	SetSprintTagOwner(IsSprinting() ? GetPlayerASC() : nullptr);
+}
+
+
+void UACPlayerMovementComponent::OnMovementModeChanged(
+	EMovementMode PreviousMovementMode,
+	uint8 PreviousCustomMode
+)
+{
+	Super::OnMovementModeChanged(PreviousMovementMode, PreviousCustomMode);
+
+	// 이동 비활성화 시 다음 이동 갱신이 없는 경우에도 태그 회수
+	if (!IsMovingOnGround() && CharacterOwner && !CharacterOwner->bClientUpdating)
+	{
+		SetSprintTagOwner(nullptr);
+	}
+}
+
+
+void UACPlayerMovementComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	SetSprintTagOwner(nullptr);
+	Super::EndPlay(EndPlayReason);
+}
+
+
+FNetworkPredictionData_Client* UACPlayerMovementComponent::GetPredictionData_Client() const
+{
+	if (!ClientPredictionData)
+	{
+		auto* MutableThis = const_cast<UACPlayerMovementComponent*>(this);
+		MutableThis->ClientPredictionData = new FACClientPredictionData(*this);
+	}
+
+	return ClientPredictionData;
+}
+
+
+// 서버 이동 처리와 소유 클라이언트의 저장된 이동 재생에 동일한 입력 복원
+void UACPlayerMovementComponent::UpdateFromCompressedFlags(uint8 Flags)
+{
+	Super::UpdateFromCompressedFlags(Flags);
+	bWantsToSprint = (Flags & FSavedMove_Character::FLAG_Custom_0) != 0;
+}
+
+
+bool UACPlayerMovementComponent::ClientUpdatePositionAfterServerUpdate()
+{
+	// 마지막 재생 프레임 이후에 발생한 입력 또는 해제 보존
+	const bool bCurrentInput = bWantsToSprint;
+	const bool bReplayed = Super::ClientUpdatePositionAfterServerUpdate();
+	bWantsToSprint = bCurrentInput;
+	return bReplayed;
 }

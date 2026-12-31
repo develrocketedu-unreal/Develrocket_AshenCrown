@@ -3,12 +3,12 @@
 #include "Abilities/Tasks/AbilityTask_ApplyRootMotionConstantForce.h"
 #include "Abilities/Tasks/AbilityTask_PlayMontageAndWait.h"
 #include "Abilities/Tasks/AbilityTask_WaitGameplayTag.h"
-#include "Abilities/Tasks/AbilityTask_WaitInputRelease.h"
 #include "AbilitySystem/Tags/ACGameplayTags.h"
 #include "Animation/AnimMontage.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/RootMotionSource.h"
+#include "Player/Movement/ACPlayerMovementComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
 
@@ -55,46 +55,6 @@ void UACMovementAbility::CancelMovementAbility()
 }
 
 
-// 달리기 상태의 부여와 회수는 GAS가 담당
-UACGA_Sprint::UACGA_Sprint(const FObjectInitializer& ObjectInitializer)
-    : Super(ObjectInitializer)
-{
-    ActivationOwnedTags.AddTag(ACGameplayTags::State_Sprinting);
-}
-
-
-void UACGA_Sprint::ActivateAbility(
-    const FGameplayAbilitySpecHandle Handle,
-    const FGameplayAbilityActorInfo* ActorInfo,
-    const FGameplayAbilityActivationInfo ActivationInfo,
-    const FGameplayEventData* TriggerEventData
-)
-{
-    TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.Player.Sprint.Activate");
-
-    if (!BeginMovementAbility())
-    {
-        return;
-    }
-
-    // 기존 ASC에서 전달하는 입력 해제 이벤트 대기
-    UAbilityTask_WaitInputRelease* ReleaseTask =
-        UAbilityTask_WaitInputRelease::WaitInputRelease(this, true);
-
-    ReleaseTask->OnRelease.AddDynamic(this, &UACGA_Sprint::OnSprintReleased);
-    ReleaseTask->ReadyForActivation();
-}
-
-
-void UACGA_Sprint::OnSprintReleased(float TimeHeld)
-{
-    if (IsActive())
-    {
-        K2_EndAbility();
-    }
-}
-
-
 // 실행 시점에 달리기 상태가 필요하며 진행 중에는 별도 상태 유지
 UACGA_Slide::UACGA_Slide(const FObjectInitializer& ObjectInitializer)
     : Super(ObjectInitializer)
@@ -119,14 +79,13 @@ bool UACGA_Slide::CanActivateAbility(
 
     // CDO에서도 호출되므로 전달받은 ActorInfo에서 현재 캐릭터 조회
     const ACharacter* Character = Cast<ACharacter>(ActorInfo->AvatarActor.Get());
-    const UCharacterMovementComponent* Movement =
-        IsValid(Character) ? Character->GetCharacterMovement() : nullptr;
+    const UACPlayerMovementComponent* Movement = IsValid(Character)
+        ? Cast<UACPlayerMovementComponent>(Character->GetCharacterMovement())
+        : nullptr;
 
-    // 정지, 감속만 남은 상태, 공중 및 잘못된 몽타주 설정 제외
-    return IsValid(Movement) &&
-        Movement->IsMovingOnGround() &&
+    // 같은 프레임에 가드가 시작되거나 이동 입력이 끝난 경우 회피 발동 방지
+    return IsValid(Movement) && Movement->IsSprinting() &&
         Movement->GetCurrentAcceleration().SizeSquared2D() > 0.0 &&
-        Movement->Velocity.Size2D() > Movement->MaxWalkSpeed &&
         IsValid(SlideMontage) && !SlideMontage->HasRootMotion() &&
         SlideMontage->GetPlayLength() > 0.0f &&
         SlideSpeed > 0.0f && SlideDuration >= 0.1f;

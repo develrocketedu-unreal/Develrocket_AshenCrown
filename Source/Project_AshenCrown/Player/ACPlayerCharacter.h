@@ -37,9 +37,18 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AC|Input")
 	TObjectPtr<UInputAction> JumpAction;
 
+	// 달리기 입력은 캐릭터 이동 예측에 포함
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AC|Input")
+	TObjectPtr<UInputAction> SprintAction;
+
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
 	virtual bool CanJumpInternal_Implementation() const override;
+
+	virtual void OnPlayerStateChanged(
+		APlayerState* NewPlayerState,
+		APlayerState* OldPlayerState
+	) override;
 
 private:
 	// 직접 이동과 점프에 공통으로 적용할 상태 제한
@@ -48,4 +57,8 @@ private:
 	// 카메라 기준 이동 및 마우스 시점 회전
 	void Move(const FInputActionValue& Value);
 	void MouseLook(const FInputActionValue& Value);
+
+	// 키 해제와 트리거 취소에 동일한 종료 처리 적용
+	void StartSprint();
+	void StopSprint();
 };

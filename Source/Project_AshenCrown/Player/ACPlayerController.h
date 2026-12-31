@@ -32,6 +32,10 @@ class PROJECT_ASHENCROWN_API AACPlayerController
 {
 	GENERATED_BODY()
 
+public:
+	// 캐릭터에 SprintAction을 지정하기 전까지 기존 컨트롤러 설정 재사용
+	const UInputAction* GetLegacySprintAction() const;
+
 protected:
 	// 로컬 플레이어의 공통 이동 및 전투 입력 매핑
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AC|Input")

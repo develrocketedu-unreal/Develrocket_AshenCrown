@@ -9,6 +9,7 @@
 #include "InputAction.h"
 #include "InputActionValue.h"
 #include "Math/RotationMatrix.h"
+#include "Player/ACPlayerController.h"
 #include "Player/Movement/ACPlayerMovementComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
@@ -84,16 +85,61 @@ void AACPlayerCharacter::SetupPlayerInputComponent(
     Input->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AACPlayerCharacter::Move);
     Input->BindAction(MouseLookAction, ETriggerEvent::Triggered, this, &AACPlayerCharacter::MouseLook);
 
-    // 점프 설정에 문제가 있어도 이동과 시점 입력은 유지
+    // 점프와 달리기 중 한쪽 설정이 잘못되어도 다른 입력은 유지
     if (!IsValid(JumpAction) || JumpAction->ValueType != EInputActionValueType::Boolean)
     {
         UE_LOG(LogACPlayerCharacter, Error, TEXT("%s requires a Boolean JumpAction."), *GetName());
+    }
+    else
+    {
+        Input->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
+        Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
+        Input->BindAction(JumpAction, ETriggerEvent::Canceled, this, &ACharacter::StopJumping);
+    }
+
+    const UInputAction* Sprint = SprintAction.Get();
+    if (!Sprint)
+    {
+        const AACPlayerController* PC = GetController<AACPlayerController>();
+        Sprint = PC ? PC->GetLegacySprintAction() : nullptr;
+    }
+
+    if (!IsValid(Sprint) || Sprint == JumpAction || Sprint->ValueType != EInputActionValueType::Boolean)
+    {
+        UE_LOG(LogACPlayerCharacter, Error, TEXT("%s requires a distinct Boolean SprintAction."), *GetName());
         return;
     }
 
-    Input->BindAction(JumpAction, ETriggerEvent::Started, this, &ACharacter::Jump);
-    Input->BindAction(JumpAction, ETriggerEvent::Completed, this, &ACharacter::StopJumping);
-    Input->BindAction(JumpAction, ETriggerEvent::Canceled, this, &ACharacter::StopJumping);
+    Input->BindAction(Sprint, ETriggerEvent::Started, this, &AACPlayerCharacter::StartSprint);
+    Input->BindAction(Sprint, ETriggerEvent::Completed, this, &AACPlayerCharacter::StopSprint);
+    Input->BindAction(Sprint, ETriggerEvent::Canceled, this, &AACPlayerCharacter::StopSprint);
+}
+
+
+void AACPlayerCharacter::StartSprint()
+{
+    CastChecked<UACPlayerMovementComponent>(GetCharacterMovement())->SetWantsToSprint(true);
+}
+
+
+void AACPlayerCharacter::StopSprint()
+{
+    CastChecked<UACPlayerMovementComponent>(GetCharacterMovement())->SetWantsToSprint(false);
+}
+
+
+void AACPlayerCharacter::OnPlayerStateChanged(
+    APlayerState* NewPlayerState,
+    APlayerState* OldPlayerState
+)
+{
+    // 빙의 해제 시 Shift 해제 이벤트가 도착하지 않아도 이전 입력과 태그 정리
+    if (OldPlayerState && OldPlayerState != NewPlayerState)
+    {
+        StopSprint();
+    }
+
+    Super::OnPlayerStateChanged(NewPlayerState, OldPlayerState);
 }
 
 

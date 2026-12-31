@@ -21,7 +21,7 @@ namespace ACGameplayTags
     UE_DEFINE_GAMEPLAY_TAG_COMMENT(
         Input_Sprint,
         "Input.Sprint",
-        "달리기 입력"
+        "기존 컨트롤러의 달리기 입력 에셋 호환용"
     );
 
     UE_DEFINE_GAMEPLAY_TAG_COMMENT(

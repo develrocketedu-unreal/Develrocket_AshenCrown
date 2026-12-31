@@ -2,8 +2,10 @@
 
 #include "AbilitySystem/ACAbilitySystemComponent.h"
 #include "AbilitySystem/Abilities/ACGameplayAbility.h"
+#include "AbilitySystem/Abilities/Movement/ACMovementAbilities.h"
 #include "AbilitySystem/Attributes/ACAttributeSet.h"
 #include "AbilitySystem/Data/ACAbilitySet.h"
+#include "AbilitySystem/Tags/ACGameplayTags.h"
 #include "Character/Data/ACCharacterDefinition.h"
 #include "Character/Data/ACCharacterStatRow.h"
 #include "GameFramework/Character.h"
@@ -149,9 +151,15 @@ static bool BuildStartupSpecs(
             UClass* AbilityClass = Entry.Ability.Get();
             const FGameplayTag Tag = Entry.InputTag;
 
+            // 에셋 전환 전에도 기존 달리기 기술은 서버에서 지급하지 않음
+            if (IsValid(AbilityClass) && AbilityClass->IsChildOf(UACGA_Sprint::StaticClass()))
+            {
+                continue;
+            }
+
             if (!IsValid(AbilityClass) || AbilityClass->HasAnyClassFlags(CLASS_Abstract) ||
                 Entry.AbilityLevel < 1 || !Tag.IsValid() || Tag == InputRoot ||
-                !Tag.MatchesTag(InputRoot) ||
+                !Tag.MatchesTag(InputRoot) || Tag == ACGameplayTags::Input_Sprint ||
                 Entry.Ability.GetDefaultObject()->GetInstancingPolicy() != EGameplayAbilityInstancingPolicy::InstancedPerActor)
             {
                 UE_LOG(LogACPlayerState, Error, TEXT("Invalid entry: %s / %s / %s"), *GetNameSafe(Set), *GetNameSafe(AbilityClass), *Tag.ToString());
@@ -171,12 +179,7 @@ static bool BuildStartupSpecs(
         }
     }
 
-    if (OutSpecs.IsEmpty())
-    {
-        UE_LOG(LogACPlayerState, Error, TEXT("No input abilities: %s"), *GetNameSafe(&Definition));
-        return false;
-    }
-
+    // 기본 이동만 사용하는 캐릭터도 기술 지급 없이 초기 능력치 적용
     return true;
 }
 
