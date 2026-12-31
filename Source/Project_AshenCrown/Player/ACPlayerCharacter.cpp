@@ -3,12 +3,13 @@
 #include "AbilitySystem/ACAbilitySystemComponent.h"
 #include "AbilitySystem/Tags/ACGameplayTags.h"
 #include "Camera/CameraComponent.h"
+#include "Character/Data/ACCharacterDefinition.h"
 #include "EnhancedInputComponent.h"
+#include "EnhancedPlayerInput.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InputAction.h"
 #include "InputActionValue.h"
-#include "Math/RotationMatrix.h"
 #include "Player/ACPlayerController.h"
 #include "Player/Movement/ACPlayerMovementComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -30,6 +31,7 @@ AACPlayerCharacter::AACPlayerCharacter(
     UCharacterMovementComponent* Movement = GetCharacterMovement();
     Movement->bOrientRotationToMovement = true;
     Movement->RotationRate = FRotator(0.0f, 540.0f, 0.0f);
+    // 가드와 조준 등 걷기 제한 상태에서 사용할 속도
     Movement->MaxWalkSpeed = 166.0f;
     Movement->JumpZVelocity = 420.0f;
     Movement->AirControl = 0.35f;
@@ -85,7 +87,7 @@ void AACPlayerCharacter::SetupPlayerInputComponent(
     Input->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AACPlayerCharacter::Move);
     Input->BindAction(MouseLookAction, ETriggerEvent::Triggered, this, &AACPlayerCharacter::MouseLook);
 
-    // 점프와 걷기 중 한쪽 설정이 잘못되어도 다른 입력은 유지
+    // 점프 설정에 오류가 있어도 나머지 이동 입력 유지
     if (!IsValid(JumpAction) || JumpAction->ValueType != EInputActionValueType::Boolean)
     {
         UE_LOG(LogACPlayerCharacter, Error, TEXT("%s requires a Boolean JumpAction."), *GetName());
@@ -97,23 +99,52 @@ void AACPlayerCharacter::SetupPlayerInputComponent(
         Input->BindAction(JumpAction, ETriggerEvent::Canceled, this, &ACharacter::StopJumping);
     }
 
-    const UInputAction* Walk = WalkAction.Get();
-    if (!Walk)
+    // 전력질주가 없는 직업도 Ctrl 걷기 사용
+    AACPlayerController* PC = GetController<AACPlayerController>();
+    const UInputAction* Walk = WalkModifierAction.Get();
+    if (!Walk && PC)
     {
-        // 캐릭터에 직접 지정하기 전의 Shift 매핑도 걷기 입력으로 사용
-        const AACPlayerController* PC = GetController<AACPlayerController>();
-        Walk = PC ? PC->GetLegacySprintAction() : nullptr;
+        Walk = PC->GetOrCreateDefaultWalkAction();
     }
 
     if (!IsValid(Walk) || Walk == JumpAction || Walk->ValueType != EInputActionValueType::Boolean)
     {
-        UE_LOG(LogACPlayerCharacter, Error, TEXT("%s requires a distinct Boolean WalkAction."), *GetName());
+        UE_LOG(LogACPlayerCharacter, Error, TEXT("%s requires a distinct Boolean walk action."), *GetName());
+    }
+    else
+    {
+        Input->BindAction(Walk, ETriggerEvent::Started, this, &AACPlayerCharacter::StartWalk);
+        Input->BindAction(Walk, ETriggerEvent::Completed, this, &AACPlayerCharacter::StopWalk);
+        Input->BindAction(Walk, ETriggerEvent::Canceled, this, &AACPlayerCharacter::StopWalk);
+    }
+
+    if (!SupportsSprint())
+    {
         return;
     }
 
-    Input->BindAction(Walk, ETriggerEvent::Started, this, &AACPlayerCharacter::StartWalk);
-    Input->BindAction(Walk, ETriggerEvent::Completed, this, &AACPlayerCharacter::StopWalk);
-    Input->BindAction(Walk, ETriggerEvent::Canceled, this, &AACPlayerCharacter::StopWalk);
+    const UInputAction* Sprint = SprintAction.Get();
+    if (!Sprint)
+    {
+        // 캐릭터에 직접 지정하기 전의 Shift 매핑도 재사용
+        Sprint = PC ? PC->GetLegacySprintAction() : nullptr;
+    }
+
+    if (!IsValid(Sprint) || Sprint == JumpAction || Sprint == Walk || Sprint->ValueType != EInputActionValueType::Boolean)
+    {
+        UE_LOG(LogACPlayerCharacter, Error, TEXT("%s requires a distinct Boolean SprintAction."), *GetName());
+        return;
+    }
+
+    Input->BindAction(Sprint, ETriggerEvent::Started, this, &AACPlayerCharacter::StartSprint);
+    Input->BindAction(Sprint, ETriggerEvent::Completed, this, &AACPlayerCharacter::StopSprint);
+    Input->BindAction(Sprint, ETriggerEvent::Canceled, this, &AACPlayerCharacter::StopSprint);
+}
+
+
+bool AACPlayerCharacter::SupportsSprint() const
+{
+    return IsValid(CharacterDefinition) && CharacterDefinition->bCanSprint;
 }
 
 
@@ -129,12 +160,24 @@ void AACPlayerCharacter::StopWalk()
 }
 
 
+void AACPlayerCharacter::StartSprint()
+{
+    CastChecked<UACPlayerMovementComponent>(GetCharacterMovement())->SetWantsToSprint(true);
+}
+
+
+void AACPlayerCharacter::StopSprint()
+{
+    CastChecked<UACPlayerMovementComponent>(GetCharacterMovement())->SetWantsToSprint(false);
+}
+
+
 void AACPlayerCharacter::OnPlayerStateChanged(
     APlayerState* NewPlayerState,
     APlayerState* OldPlayerState
 )
 {
-    // 빙의 해제 시 Shift 해제 이벤트가 도착하지 않아도 이전 입력과 태그 정리
+    // 빙의 해제 시 Ctrl 및 Shift 해제 이벤트가 누락돼도 이전 입력과 태그 정리
     if (OldPlayerState && OldPlayerState != NewPlayerState)
     {
         CastChecked<UACPlayerMovementComponent>(GetCharacterMovement())->ResetGaitInput();
@@ -144,7 +187,7 @@ void AACPlayerCharacter::OnPlayerStateChanged(
 }
 
 
-// 다운, 사망 및 슬라이딩 중 직접 조작 제한
+// 다운, 사망 및 기동기 사용 중 일반 이동과 점프 제한
 bool AACPlayerCharacter::IsLocomotionInputBlocked() const
 {
     const UACAbilitySystemComponent* ASC = GetACAbilitySystemComponent();
@@ -152,7 +195,7 @@ bool AACPlayerCharacter::IsLocomotionInputBlocked() const
     return IsValid(ASC) &&
         (ASC->HasMatchingGameplayTag(ACGameplayTags::State_Downed) ||
          ASC->HasMatchingGameplayTag(ACGameplayTags::State_Dead) ||
-         ASC->HasMatchingGameplayTag(ACGameplayTags::State_Sliding));
+         ASC->HasMatchingGameplayTag(ACGameplayTags::State_UsingMobility));
 }
 
 
@@ -163,7 +206,28 @@ bool AACPlayerCharacter::CanJumpInternal_Implementation() const
 }
 
 
-// 카메라의 수평 방향을 기준으로 이동
+// 이동과 기동기에 동일한 카메라 기준 적용
+FVector AACPlayerCharacter::ToWorldMoveInput(const FInputActionValue& Value) const
+{
+    const FVector2D Axis = Value.Get<FVector2D>();
+    const FRotator YawRotation(0.0f, GetControlRotation().Yaw, 0.0f);
+    return YawRotation.RotateVector(FVector(Axis.Y, Axis.X, 0.0));
+}
+
+
+FVector AACPlayerCharacter::GetMoveInputDirection() const
+{
+    const APlayerController* PC = GetController<APlayerController>();
+    const UEnhancedPlayerInput* Input = PC ? Cast<UEnhancedPlayerInput>(PC->PlayerInput) : nullptr;
+    if (!Input || !IsValid(MoveAction) || MoveAction->ValueType != EInputActionValueType::Axis2D)
+    {
+        return FVector::ZeroVector;
+    }
+
+    return ToWorldMoveInput(Input->GetActionValue(MoveAction)).GetSafeNormal2D();
+}
+
+
 void AACPlayerCharacter::Move(const FInputActionValue& Value)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.Player.Input.Move");
@@ -174,13 +238,7 @@ void AACPlayerCharacter::Move(const FInputActionValue& Value)
         return;
     }
 
-    // 카메라의 상하 각도가 전후 이동 속도에 영향을 주지 않도록 Yaw만 사용
-    const FVector2D Axis = Value.Get<FVector2D>();
-    const FRotator YawRotation(0.0f, GetControlRotation().Yaw, 0.0f);
-    const FRotationMatrix Direction(YawRotation);
-
-    AddMovementInput(Direction.GetUnitAxis(EAxis::X), Axis.Y);
-    AddMovementInput(Direction.GetUnitAxis(EAxis::Y), Axis.X);
+    AddMovementInput(ToWorldMoveInput(Value));
 }
 
 

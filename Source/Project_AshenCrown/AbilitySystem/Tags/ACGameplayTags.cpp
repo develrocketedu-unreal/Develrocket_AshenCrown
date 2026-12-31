@@ -25,9 +25,9 @@ namespace ACGameplayTags
     );
 
     UE_DEFINE_GAMEPLAY_TAG_COMMENT(
-        Input_Slide,
-        "Input.Slide",
-        "슬라이딩 입력"
+        Input_Mobility,
+        "Input.Mobility",
+        "직업별 기동기 입력"
     );
 
     UE_DEFINE_GAMEPLAY_TAG_COMMENT(
@@ -40,6 +40,23 @@ namespace ACGameplayTags
         Input_Skill,
         "Input.Skill",
         "추가 스킬 입력"
+    );
+
+
+    // =========================================================
+    // Ability & Cooldown Tags
+    // =========================================================
+
+    UE_DEFINE_GAMEPLAY_TAG_COMMENT(
+        Ability_Mobility,
+        "Ability.Mobility",
+        "기동기 어빌리티 식별"
+    );
+
+    UE_DEFINE_GAMEPLAY_TAG_COMMENT(
+        Cooldown_Mobility,
+        "Cooldown.Mobility",
+        "기동기 재사용 대기 중"
     );
 
 
@@ -79,13 +96,13 @@ namespace ACGameplayTags
     UE_DEFINE_GAMEPLAY_TAG_COMMENT(
         State_Sprinting,
         "State.Sprinting",
-        "달리기 중인 상태"
+        "기본 달리기 속도를 넘어 전력질주 중인 상태"
     );
 
     UE_DEFINE_GAMEPLAY_TAG_COMMENT(
-        State_Sliding,
-        "State.Sliding",
-        "슬라이딩 중인 상태"
+        State_UsingMobility,
+        "State.UsingMobility",
+        "기동기 사용 중"
     );
 
 

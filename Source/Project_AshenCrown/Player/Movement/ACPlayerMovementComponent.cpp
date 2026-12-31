@@ -1,6 +1,7 @@
 ﻿#include "Player/Movement/ACPlayerMovementComponent.h"
 
 #include "AbilitySystem/ACAbilitySystemComponent.h"
+#include "AbilitySystem/Attributes/ACAttributeSet.h"
 #include "AbilitySystem/Tags/ACGameplayTags.h"
 #include "Net/UnrealNetwork.h"
 #include "Player/ACPlayerCharacter.h"
@@ -9,13 +10,14 @@
 
 namespace
 {
-	// 기본 SavedMove가 압축 플래그를 비교하므로 Shift 전후의 이동은 병합되지 않음
+	// Ctrl과 Shift를 독립적으로 저장해 입력이 바뀐 프레임의 이동 병합 방지
 	class FACSavedMove : public FSavedMove_Character
 	{
 	public:
 		virtual void Clear() override
 		{
 			FSavedMove_Character::Clear();
+			bSavedWantsToSprint = false;
 			bSavedWantsToWalk = false;
 		}
 
@@ -28,15 +30,19 @@ namespace
 		{
 			FSavedMove_Character::SetMoveFor(Character, InDeltaTime, NewAcceleration, ClientData);
 			const auto* Movement = CastChecked<UACPlayerMovementComponent>(Character->GetCharacterMovement());
+			bSavedWantsToSprint = Movement->WantsToSprint();
 			bSavedWantsToWalk = Movement->WantsToWalk();
 		}
 
 		virtual uint8 GetCompressedFlags() const override
 		{
-			return FSavedMove_Character::GetCompressedFlags() | (bSavedWantsToWalk ? FLAG_Custom_0 : 0);
+			return FSavedMove_Character::GetCompressedFlags()
+				| (bSavedWantsToSprint ? FLAG_Custom_0 : 0)
+				| (bSavedWantsToWalk ? FLAG_Custom_1 : 0);
 		}
 
 	private:
+		bool bSavedWantsToSprint = false;
 		bool bSavedWantsToWalk = false;
 	};
 
@@ -65,7 +71,9 @@ void UACPlayerMovementComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProp
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
 	// 소유 클라이언트는 로컬 입력과 SavedMove를 사용하므로 서버 값으로 덮어쓰지 않음
+	DOREPLIFETIME_CONDITION(UACPlayerMovementComponent, bWantsToSprint, COND_SimulatedOnly);
 	DOREPLIFETIME_CONDITION(UACPlayerMovementComponent, bWantsToWalk, COND_SimulatedOnly);
+	DOREPLIFETIME(UACPlayerMovementComponent, bSprintExhausted);
 }
 
 
@@ -80,7 +88,6 @@ void UACPlayerMovementComponent::SetWantsToWalk(bool bNewWantsToWalk)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.Player.Walk.Input");
 
-	// 걷기 시작 시 즉시 태그 회수, 해제 후에는 실제 가속을 확인하고 재부여
 	bWantsToWalk = bNewWantsToWalk;
 	if (bWantsToWalk)
 	{
@@ -89,10 +96,30 @@ void UACPlayerMovementComponent::SetWantsToWalk(bool bNewWantsToWalk)
 }
 
 
+void UACPlayerMovementComponent::SetWantsToSprint(bool bNewWantsToSprint)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.Player.Sprint.Input");
+
+	// 해제 시 즉시 태그 회수, 시작 시에는 이동 후 실제 가속을 확인하고 부여
+	bWantsToSprint = bNewWantsToSprint;
+	if (!bWantsToSprint)
+	{
+		SetSprintTagOwner(nullptr);
+	}
+}
+
+
 void UACPlayerMovementComponent::ResetGaitInput()
 {
-	bWantsToWalk = false;
-	SetSprintTagOwner(nullptr);
+	SetWantsToWalk(false);
+	SetWantsToSprint(false);
+
+	// 이전 플레이어의 회복 대기 시간과 소진 상태 정리
+	RecoveryDelayRemaining = 0.0f;
+	if (CharacterOwner && CharacterOwner->HasAuthority())
+	{
+		bSprintExhausted = false;
+	}
 }
 
 
@@ -111,13 +138,13 @@ UACPlayerMovementComponent::EGroundGait UACPlayerMovementComponent::GetGroundGai
 		return EGroundGait::Blocked;
 	}
 
-	if (!IsMovingOnGround() || IsCrouching())
+	if (!IsMovingOnGround() || IsCrouching() || bWantsToWalk)
 	{
 		return EGroundGait::Walk;
 	}
 
-	// 출발 모션은 가속 후에 부여되는 State.Sprinting보다 먼저 결정
-	if (bWantsToWalk || ASC->HasMatchingGameplayTag(ACGameplayTags::State_Sliding) ||
+	// 일시적인 이동 제한을 Shift 입력보다 우선 적용
+	if (ASC->HasMatchingGameplayTag(ACGameplayTags::State_UsingMobility) ||
 		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Guarding) ||
 		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Parrying) ||
 		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Aiming))
@@ -125,20 +152,28 @@ UACPlayerMovementComponent::EGroundGait UACPlayerMovementComponent::GetGroundGai
 		return EGroundGait::Walk;
 	}
 
-	return EGroundGait::Sprint;
+	// 전력질주를 지원하는 직업도 소진 중에는 기본 달리기 유지
+	const AACPlayerCharacter* Player = Cast<AACPlayerCharacter>(GetCharacterOwner());
+	if (bWantsToSprint && !bSprintExhausted && IsValid(Player) && Player->SupportsSprint())
+	{
+		return EGroundGait::Sprint;
+	}
+
+	return EGroundGait::Run;
 }
 
 
-bool UACPlayerMovementComponent::IsSprintActive() const
+bool UACPlayerMovementComponent::IsRunActive() const
 {
-	return GetGroundGait() == EGroundGait::Sprint;
+	const EGroundGait Gait = GetGroundGait();
+	return Gait == EGroundGait::Run || Gait == EGroundGait::Sprint;
 }
 
 
-// 제자리, 벽에 막힌 상태, 공중 및 회피 동작은 실제 달리기에서 제외
+// 기본 달리기 속도를 넘기 전에는 Shift를 눌러도 전력질주 태그 부여 보류
 bool UACPlayerMovementComponent::IsSprinting() const
 {
-	return Velocity.SizeSquared2D() > FMath::Square(MaxWalkSpeed) && IsSprintActive();
+	return Velocity.SizeSquared2D() > FMath::Square(RunSpeed) && GetGroundGait() == EGroundGait::Sprint;
 }
 
 
@@ -154,10 +189,78 @@ float UACPlayerMovementComponent::GetMaxSpeed() const
 	{
 	case EGroundGait::Blocked:
 		return 0.0f;
+	case EGroundGait::Run:
+		return RunSpeed;
 	case EGroundGait::Sprint:
-		return SprintSpeed;
+		return FMath::Max(RunSpeed, SprintSpeed);
 	default:
 		return Super::GetMaxSpeed();
+	}
+}
+
+
+void UACPlayerMovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	// 한 프레임에 이동 패킷이 여러 개 도착해도 서버 시간 기준으로 한 번만 계산
+	if (IsValid(CharacterOwner) && CharacterOwner->HasAuthority() && DeltaTime > 0.0f)
+	{
+		UpdateSprintStamina(DeltaTime);
+	}
+}
+
+
+void UACPlayerMovementComponent::UpdateSprintStamina(float DeltaSeconds)
+{
+	// 전력질주가 없는 직업의 마나는 소모와 회복 모두 제외
+	const AACPlayerCharacter* Player = Cast<AACPlayerCharacter>(CharacterOwner);
+	if (!IsValid(Player) || !Player->SupportsSprint())
+	{
+		return;
+	}
+
+	UACAbilitySystemComponent* ASC = Player->GetACAbilitySystemComponent();
+	const UACAttributeSet* Stats = Player->GetACAttributeSet();
+	if (!IsValid(ASC) || !IsValid(Stats) ||
+		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Downed) ||
+		ASC->HasMatchingGameplayTag(ACGameplayTags::State_Dead))
+	{
+		return;
+	}
+
+	TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.Player.Sprint.Stamina");
+
+	// Shift를 눌러도 실제 전력질주 속도에 도달한 시간만 소모
+	const float Current = Stats->GetResource();
+	float Change = 0.0f;
+	if (Current > 0.0f && IsSprinting())
+	{
+		RecoveryDelayRemaining = StaminaRegenDelay;
+		Change = -FMath::Min(Current, SprintCostPerSecond * DeltaSeconds);
+	}
+	else
+	{
+		// 회복 대기가 끝나는 프레임은 남은 시간만 회복에 반영
+		const float RecoveryTime = FMath::Max(0.0f, DeltaSeconds - RecoveryDelayRemaining);
+		RecoveryDelayRemaining = FMath::Max(0.0f, RecoveryDelayRemaining - DeltaSeconds);
+		Change = FMath::Min(Stats->GetMaxResource() - Current, StaminaRegenPerSecond * RecoveryTime);
+	}
+
+	if (Change != 0.0f)
+	{
+		ASC->ApplyModToAttribute(UACAttributeSet::GetResourceAttribute(), EGameplayModOp::Additive, Change);
+	}
+
+	// 소진 직후 자동 재질주 방지를 위해 최소 회복량과 Shift 해제를 함께 확인
+	if (Current <= 0.0f || Stats->GetResource() <= 0.0f)
+	{
+		bSprintExhausted = true;
+		SetSprintTagOwner(nullptr);
+	}
+	else if (!bWantsToSprint && Stats->GetResource() >= Stats->GetMaxResource() * SprintResumeRatio)
+	{
+		bSprintExhausted = false;
 	}
 }
 
@@ -245,15 +348,18 @@ FNetworkPredictionData_Client* UACPlayerMovementComponent::GetPredictionData_Cli
 void UACPlayerMovementComponent::UpdateFromCompressedFlags(uint8 Flags)
 {
 	Super::UpdateFromCompressedFlags(Flags);
-	bWantsToWalk = (Flags & FSavedMove_Character::FLAG_Custom_0) != 0;
+	bWantsToSprint = (Flags & FSavedMove_Character::FLAG_Custom_0) != 0;
+	bWantsToWalk = (Flags & FSavedMove_Character::FLAG_Custom_1) != 0;
 }
 
 
 bool UACPlayerMovementComponent::ClientUpdatePositionAfterServerUpdate()
 {
 	// 마지막 재생 프레임 이후에 발생한 입력 또는 해제 보존
-	const bool bCurrentInput = bWantsToWalk;
+	const bool bCurrentSprint = bWantsToSprint;
+	const bool bCurrentWalk = bWantsToWalk;
 	const bool bReplayed = Super::ClientUpdatePositionAfterServerUpdate();
-	bWantsToWalk = bCurrentInput;
+	bWantsToSprint = bCurrentSprint;
+	bWantsToWalk = bCurrentWalk;
 	return bReplayed;
 }

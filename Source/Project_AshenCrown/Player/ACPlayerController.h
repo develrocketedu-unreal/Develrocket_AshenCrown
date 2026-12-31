@@ -33,7 +33,10 @@ class PROJECT_ASHENCROWN_API AACPlayerController
 	GENERATED_BODY()
 
 public:
-	// 캐릭터의 WalkAction이 비어 있을 때 이전 Input.Sprint 매핑 재사용
+	// 걷기 액션이 지정되지 않은 캐릭터가 공유할 기본 Ctrl 입력
+	const UInputAction* GetOrCreateDefaultWalkAction();
+
+	// 캐릭터의 SprintAction이 비어 있을 때 이전 Input.Sprint 매핑 재사용
 	const UInputAction* GetLegacySprintAction() const;
 
 protected:
@@ -54,6 +57,15 @@ protected:
 	) override;
 
 private:
+	// IMC_Player 원본을 변경하지 않고 로컬 플레이어당 한 번만 등록
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> DefaultWalkAction;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInputMappingContext> DefaultWalkContext;
+
+	TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem> WalkInputSubsystem;
+
 	// 입력 액션의 시작 및 종료 이벤트 연결
 	void BindAbilityInputs(
 		UEnhancedInputComponent* Input

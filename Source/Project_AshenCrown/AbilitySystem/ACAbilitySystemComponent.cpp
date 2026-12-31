@@ -1,6 +1,7 @@
 ﻿#include "AbilitySystem/ACAbilitySystemComponent.h"
 
 #include "Abilities/GameplayAbility.h"
+#include "AbilitySystem/Abilities/ACGameplayAbility.h"
 #include "GameplayAbilitySpec.h"
 #include "GameplayPrediction.h"
 #include "ProfilingDebugging/CountersTrace.h"
@@ -94,7 +95,13 @@ void UACAbilitySystemComponent::HandleAbilityInputTag(
         else if (bPressed)
         {
             TRACE_CPUPROFILER_EVENT_SCOPE_STR("AC.GAS.Input.TryActivateAbility");
-            if (!TryActivateAbility(AbilitySpec.Handle))
+            // 방향 등 추가 데이터가 필요한 경우에도 같은 기술 핸들과 예측 경로 사용
+            const auto* Ability = Cast<UACGameplayAbility>(AbilitySpec.Ability.Get());
+            FGameplayEventData InputData;
+            const bool bActivated = Ability && Ability->BuildInputEventData(AbilityActorInfo->AvatarActor.Get(), InputData)
+                ? TriggerAbilityFromGameplayEvent(AbilitySpec.Handle, AbilityActorInfo.Get(), InputTag, &InputData, *this)
+                : TryActivateAbility(AbilitySpec.Handle);
+            if (!bActivated)
             {
                 TRACE_COUNTER_INCREMENT(ACGasActivationFailures);
             }
