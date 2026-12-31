@@ -4,7 +4,7 @@
 
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
-void FACMassReplicationBudget::BeginGather(const uint64 Frame)
+void FACMassReplicationBudget::BeginGather(const uint64 Frame, const bool bFixedRoster)
 {
 	// 같은 프레임의 여러 청크가 하나의 후보 목록을 공유하도록 첫 호출에서만 초기화
 	if (GatherFrame != Frame)
@@ -12,6 +12,12 @@ void FACMassReplicationBudget::BeginGather(const uint64 Frame)
 		GatherFrame = Frame;
 		Candidates.Reset();
 		bHasBatch = true;
+		bOnlyFixedRoster = bFixedRoster;
+	}
+	else
+	{
+		// 같은 접속자에게 일반 청크가 하나라도 있으면 기존 전투·교체 여유 유지
+		bOnlyFixedRoster &= bFixedRoster;
 	}
 }
 
@@ -108,7 +114,9 @@ void FACMassReplicationBudget::Plan(const FACMassReplicationLimits& Limits,
 		return A.ID < B.ID;
 	});
 
-	const int32 Target = FMath::Min3(Candidates.Num(), Limits.Capacity, FMath::Max(Limits.NormalTarget(), UrgentCount));
+	// 교체할 후보가 없는 고정 대열에서만 빈자리 사용. 전송량과 미확인 삭제 제한은 그대로 유지
+	const bool bFitsRoster = bOnlyFixedRoster && Candidates.Num() <= Limits.Capacity;
+	const int32 Target = bFitsRoster ? Candidates.Num() : FMath::Min3(Candidates.Num(), Limits.Capacity, FMath::Max(Limits.NormalTarget(), UrgentCount));
 	int32 Waiting = 0;
 	int32 UrgentWaiting = 0;
 	int32 DestinationWaiting = 0;
@@ -148,7 +156,7 @@ void FACMassReplicationBudget::Plan(const FACMassReplicationLimits& Limits,
 	const int32 Free = FMath::Max(0, Limits.Capacity - Active - HeldSlots());
 	int32 Adds = FMath::Min(Free, AllocateBandwidth(Limits, Waiting, Now));
 	const int32 UrgentAdds = FMath::Min(Adds, UrgentWaiting);
-	const int32 SpareForNormal = FMath::Max(0, Free - Limits.CombatReserve - UrgentAdds);
+	const int32 SpareForNormal = FMath::Max(0, Free - (bFitsRoster ? 0 : Limits.CombatReserve) - UrgentAdds);
 	const int32 Refill = FMath::Max(0, Target - Active - UrgentAdds);
 	int32 NormalAdds = FMath::Min(SpareForNormal, Refill + FMath::Min(ReadyToLeave, Limits.SwapBatch));
 
