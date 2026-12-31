@@ -34,7 +34,7 @@ struct FACMassReplicationLimits
 class FACMassReplicationBudget
 {
 public:
-	void BeginGather(uint64 Frame);
+	void BeginGather(uint64 Frame, bool bFixedRoster = false);
 	void Observe(uint32 ID, float DistanceSq, bool bCombat, bool bImportant, double NextCheck,
 		bool bDestination = false, bool bAttacker = false, bool bCombatChanged = false);
 	void Plan(const FACMassReplicationLimits& Limits, const TMap<FMassNetworkID, FMassReplicatedAgentHandle>& Live, double Now);
@@ -119,6 +119,7 @@ private:
 	TArray<FCandidate> Due;
 	TMap<uint32, EGrant> Grants;
 	bool bHasBatch = false;
+	bool bOnlyFixedRoster = false;
 	int32 ChangeLimit = 0;
 	uint32 Retired = 0;
 	uint32 Confirmed = 0;

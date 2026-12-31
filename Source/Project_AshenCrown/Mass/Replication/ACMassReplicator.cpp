@@ -56,7 +56,7 @@ void UACMassReplicator::ProcessClientReplication(FMassExecutionContext& Context,
 	const APawn* Pawn = Controller ? Controller->GetPawn() : nullptr;
 	const FVector PawnLocation = Pawn ? Pawn->GetActorLocation() : FVector::ZeroVector;
 
-	Budget.BeginGather(GFrameCounter);
+	Budget.BeginGather(GFrameCounter, Context.DoesArchetypeHaveTag<FACMassFixedRosterTag>());
 	for (auto It = Context.CreateEntityIterator(); It; ++It)
 	{
 		auto& LOD = LODs[It].LOD;

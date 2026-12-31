@@ -5,6 +5,13 @@
 #include "MassReplicationTransformHandlers.h"
 #include "ACMassReplicationTypes.generated.h"
 
+/** 접속자의 후보가 모두 고정 대열이고 상한 이내인 경우에만 전체 표시 허용 */
+USTRUCT()
+struct FACMassFixedRosterTag : public FMassTag
+{
+	GENERATED_BODY()
+};
+
 /** 같은 전투 우선순위 안에서 보스 등을 일반 병사보다 먼저 복제하기 위한 선택 태그 */
 USTRUCT()
 struct FACMassReplicationPriorityTag : public FMassTag
