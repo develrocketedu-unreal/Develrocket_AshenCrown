@@ -11,9 +11,17 @@ namespace ACGameplayTags
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Input_Primary);
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Input_Secondary);
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Input_Sprint);
-	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Input_Slide);
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Input_Mobility);
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Input_Ultimate);
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Input_Skill);
+
+
+	// =========================================================
+	// Ability & Cooldown Tags
+	// =========================================================
+
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Ability_Mobility);
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Cooldown_Mobility);
 
 
 	// =========================================================
@@ -28,7 +36,7 @@ namespace ACGameplayTags
 
 	// Movement
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(State_Sprinting);
-	UE_DECLARE_GAMEPLAY_TAG_EXTERN(State_Sliding);
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(State_UsingMobility);
 
 	// Life
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(State_Downed);

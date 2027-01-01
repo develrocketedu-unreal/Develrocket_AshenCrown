@@ -24,6 +24,9 @@ public:
 		const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get()
 	);
 
+	// 입력 순간의 정보가 필요한 기술만 활성화 요청에 이벤트 데이터 포함
+	virtual bool BuildInputEventData(const AActor* Avatar, FGameplayEventData& OutData) const { return false; }
+
 
 	// =========================================================
 	// Character

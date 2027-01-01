@@ -31,6 +31,11 @@ public:
 	FText ResourceName;
 
 
+	// 전력질주를 지원하지 않는 직업도 기본 달리기 속도 유지
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Character|Movement")
+	bool bCanSprint = true;
+
+
 	// =========================================================
 	// Character Appearance
 	// =========================================================

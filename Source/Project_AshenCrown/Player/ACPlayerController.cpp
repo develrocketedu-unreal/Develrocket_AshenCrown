@@ -8,6 +8,7 @@
 #include "Engine/LocalPlayer.h"
 #include "InputAction.h"
 #include "InputActionValue.h"
+#include "InputCoreTypes.h"
 #include "InputMappingContext.h"
 #include "Player/ACPlayerCharacter.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -77,6 +78,35 @@ void AACPlayerController::SetupInputComponent()
     BindAbilityInputs(Input);
 
     BoundInputComponent = Input;
+}
+
+
+const UInputAction* AACPlayerController::GetOrCreateDefaultWalkAction()
+{
+    ULocalPlayer* LocalPlayer = GetLocalPlayer();
+    auto* Subsystem = LocalPlayer ? LocalPlayer->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>() : nullptr;
+    if (!Subsystem)
+    {
+        return nullptr;
+    }
+
+    // 양쪽 Ctrl을 하나의 액션으로 묶어 마지막 키를 놓을 때 걷기 종료
+    if (!DefaultWalkContext)
+    {
+        DefaultWalkAction = NewObject<UInputAction>(this, NAME_None, RF_Transient);
+        DefaultWalkAction->ValueType = EInputActionValueType::Boolean;
+        DefaultWalkContext = NewObject<UInputMappingContext>(this, NAME_None, RF_Transient);
+        DefaultWalkContext->MapKey(DefaultWalkAction, EKeys::LeftControl);
+        DefaultWalkContext->MapKey(DefaultWalkAction, EKeys::RightControl);
+    }
+
+    if (!Subsystem->HasMappingContext(DefaultWalkContext))
+    {
+        Subsystem->AddMappingContext(DefaultWalkContext, 0);
+        WalkInputSubsystem = Subsystem;
+    }
+
+    return DefaultWalkAction.Get();
 }
 
 
@@ -226,6 +256,13 @@ void AACPlayerController::EndPlay(
     const EEndPlayReason::Type EndPlayReason
 )
 {
+    // 이 컨트롤러에서 직접 만든 Ctrl 매핑만 별도로 해제
+    if (UEnhancedInputLocalPlayerSubsystem* WalkSubsystem = WalkInputSubsystem.Get())
+    {
+        WalkSubsystem->RemoveMappingContext(DefaultWalkContext);
+    }
+    WalkInputSubsystem.Reset();
+
     UEnhancedInputLocalPlayerSubsystem* Subsystem =
         RegisteredInputSubsystem.Get();
 

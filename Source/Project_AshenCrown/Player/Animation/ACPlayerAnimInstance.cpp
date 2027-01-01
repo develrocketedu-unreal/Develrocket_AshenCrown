@@ -30,7 +30,7 @@ void UACPlayerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		GroundSpeed = 0.0f;
 		VerticalSpeed = 0.0f;
 		bIsFalling = false;
-		bSprintActive = false;
+		bRunActive = false;
 		bIsSprinting = false;
 		bIsMoving = false;
 		bStartMove = false;
@@ -44,7 +44,7 @@ void UACPlayerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	GroundSpeed = static_cast<float>(Velocity.Size2D());
 	VerticalSpeed = static_cast<float>(Velocity.Z);
 	bIsFalling = Movement->IsFalling();
-	bSprintActive = Movement->IsSprintActive();
+	bRunActive = Movement->IsRunActive();
 	bIsSprinting = Movement->IsSprinting();
 
 	const bool bWasMoving = bIsMoving;
@@ -52,10 +52,13 @@ void UACPlayerAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	bStartMove = Movement->IsMovingOnGround() && !bWasMoving && bIsMoving;
 	bStopMove = Movement->IsMovingOnGround() && bWasMoving && !bIsMoving;
 
-	// 이전 질주 기록을 다음 출발이나 공중 동작에 사용하지 않도록 초기화
+	// 이전 달리기 기록을 다음 출발이나 공중 동작에 사용하지 않도록 초기화
 	if (!Movement->IsMovingOnGround() || bStartMove)
 	{
 		RunMemory = 0.0f;
 	}
-	RunMemory = bIsSprinting ? RunMemorySeconds : FMath::Max(0.0f, RunMemory - DeltaSeconds);
+
+	// Shift를 누르지 않은 기본 달리기에서도 감속 직전의 RunStop 선택 유지
+	const bool bRunning = bRunActive && GroundSpeed > Movement->MaxWalkSpeed;
+	RunMemory = bRunning ? RunMemorySeconds : FMath::Max(0.0f, RunMemory - DeltaSeconds);
 }

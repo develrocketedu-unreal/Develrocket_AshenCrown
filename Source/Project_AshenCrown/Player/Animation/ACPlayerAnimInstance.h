@@ -25,10 +25,11 @@ protected:
 	UPROPERTY(BlueprintReadOnly, Transient, Category = "AC|Locomotion")
 	bool bIsFalling = false;
 
-	// 출발 시 선택할 보행 방식과 가속 후의 실제 달리기 구분
+	// 기본 달리기와 전력질주 모두 RunStart 사용
 	UPROPERTY(BlueprintReadOnly, Transient, Category = "AC|Locomotion")
-	bool bSprintActive = false;
+	bool bRunActive = false;
 
+	// 기본 달리기 속도를 넘어선 실제 전력질주 상태
 	UPROPERTY(BlueprintReadOnly, Transient, Category = "AC|Locomotion")
 	bool bIsSprinting = false;
 

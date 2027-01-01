@@ -2,7 +2,7 @@
 
 #include "AbilitySystem/ACAbilitySystemComponent.h"
 #include "AbilitySystem/Abilities/ACGameplayAbility.h"
-#include "AbilitySystem/Abilities/Movement/ACMovementAbilities.h"
+#include "AbilitySystem/Abilities/Movement/ACGA_Sprint.h"
 #include "AbilitySystem/Attributes/ACAttributeSet.h"
 #include "AbilitySystem/Data/ACAbilitySet.h"
 #include "AbilitySystem/Tags/ACGameplayTags.h"
